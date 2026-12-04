@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{
-    BooleanArray, Float32Array, Int64Array, LargeListBuilder, LargeStringArray, LargeStringBuilder,
-    StructBuilder,
+    Array, BooleanArray, Float32Array, Float64Builder, Int64Array, LargeListBuilder,
+    LargeStringArray, LargeStringBuilder, ListArray, ListBuilder, StringArray, StringBuilder,
+    StructArray, StructBuilder,
 };
 use arrow::datatypes::{DataType, Field, Fields, Schema};
 use arrow::record_batch::RecordBatch;
@@ -553,6 +554,318 @@ fn test_mzml_param_groups_wrapped_base64_numpress_and_zip_bomb() {
         SpectrumStore::from_mzml(&trunc_mzml, Some(2)).is_err(),
         "mzML cut between complete tags must fail"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_idparquet_extension_fields_companion_snapshot_and_minimal_schema() {
+    let dir = temp_dir("idpq_ext_snap_min");
+
+    // 1. Nested extension fields in psm_metavalues and modifications survive updates.
+    let ext_dir = dir.join("ext.idparquet");
+    fs::create_dir_all(&ext_dir).unwrap();
+    let mv_fields = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("value", DataType::Utf8, true),
+        Field::new("value_type", DataType::Utf8, true),
+        Field::new("source", DataType::Utf8, true),
+    ]);
+    let mv_elem = Arc::new(Field::new(
+        "element",
+        DataType::Struct(mv_fields.clone()),
+        true,
+    ));
+    let pos_fields = Fields::from(vec![
+        Field::new("position", DataType::Utf8, true),
+        Field::new("scores", DataType::Float64, true),
+        Field::new("pos_tag", DataType::Utf8, true),
+    ]);
+    let pos_elem = Arc::new(Field::new(
+        "element",
+        DataType::Struct(pos_fields.clone()),
+        true,
+    ));
+    let mod_fields = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("accession", DataType::Utf8, true),
+        Field::new("positions", DataType::List(pos_elem.clone()), true),
+        Field::new("origin", DataType::Utf8, true),
+    ]);
+    let mod_elem = Arc::new(Field::new(
+        "element",
+        DataType::Struct(mod_fields.clone()),
+        true,
+    ));
+    let ext_schema = Arc::new(Schema::new(vec![
+        Field::new("sequence", DataType::Utf8, true),
+        Field::new("peptidoform", DataType::Utf8, true),
+        Field::new("modifications", DataType::List(mod_elem.clone()), true),
+        Field::new("psm_metavalues", DataType::List(mv_elem.clone()), true),
+    ]));
+
+    let mut mv_sb = StructBuilder::new(
+        mv_fields,
+        vec![
+            Box::new(StringBuilder::new()),
+            Box::new(StringBuilder::new()),
+            Box::new(StringBuilder::new()),
+            Box::new(StringBuilder::new()),
+        ],
+    );
+    mv_sb
+        .field_builder::<StringBuilder>(0)
+        .unwrap()
+        .append_value("percolator_q_value");
+    mv_sb
+        .field_builder::<StringBuilder>(1)
+        .unwrap()
+        .append_value("0.002");
+    mv_sb
+        .field_builder::<StringBuilder>(2)
+        .unwrap()
+        .append_value("double");
+    mv_sb
+        .field_builder::<StringBuilder>(3)
+        .unwrap()
+        .append_value("search-engine");
+    mv_sb.append(true);
+    let mut mv_lb = ListBuilder::new(mv_sb).with_field(mv_elem);
+    mv_lb.append(true);
+
+    let mut pos_sb = StructBuilder::new(
+        pos_fields,
+        vec![
+            Box::new(StringBuilder::new()),
+            Box::new(Float64Builder::new()),
+            Box::new(StringBuilder::new()),
+        ],
+    );
+    pos_sb
+        .field_builder::<StringBuilder>(0)
+        .unwrap()
+        .append_value("S.4");
+    pos_sb
+        .field_builder::<Float64Builder>(1)
+        .unwrap()
+        .append_value(10.0);
+    pos_sb
+        .field_builder::<StringBuilder>(2)
+        .unwrap()
+        .append_value("orig-pos");
+    pos_sb.append(true);
+    let mut pos_lb = ListBuilder::new(pos_sb).with_field(pos_elem);
+    pos_lb.append(true);
+    let mut mod_sb = StructBuilder::new(
+        mod_fields,
+        vec![
+            Box::new(StringBuilder::new()),
+            Box::new(StringBuilder::new()),
+            Box::new(pos_lb),
+            Box::new(StringBuilder::new()),
+        ],
+    );
+    mod_sb
+        .field_builder::<StringBuilder>(0)
+        .unwrap()
+        .append_value("Phospho");
+    mod_sb
+        .field_builder::<StringBuilder>(1)
+        .unwrap()
+        .append_value("UNIMOD:21");
+    mod_sb
+        .field_builder::<StringBuilder>(3)
+        .unwrap()
+        .append_value("comet");
+    mod_sb.append(true);
+    let mut mod_lb = ListBuilder::new(mod_sb).with_field(mod_elem);
+    mod_lb.append(true);
+
+    let ext_batch = RecordBatch::try_new(
+        ext_schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![Some("ESKSSPR")])),
+            Arc::new(StringArray::from(vec![Some("ESKS[UNIMOD:21]SPR")])),
+            Arc::new(mod_lb.finish()),
+            Arc::new(mv_lb.finish()),
+        ],
+    )
+    .unwrap();
+    let f = File::create(ext_dir.join("psms.parquet")).unwrap();
+    let mut w = ArrowWriter::try_new(f, ext_schema, None).unwrap();
+    w.write(&ext_batch).unwrap();
+    w.close().unwrap();
+
+    let loaded_ext = read_identifications(&ext_dir).unwrap();
+    let mut upd = loaded_ext.psms.clone();
+    upd[0]
+        .psm_metavalues
+        .push(MetaValue::double("AScore_1", 42.0));
+    upd[0]
+        .psm_metavalues
+        .push(MetaValue::string("AScore_site_scores", "{4: 42.0}"));
+    let ext_out = dir.join("ext_out.idparquet");
+    write_identifications(&ext_out, &loaded_ext, &upd).unwrap();
+
+    let reloaded_ext = read_idparquet(&ext_out).unwrap();
+    let mv_list = reloaded_ext
+        .batch
+        .column_by_name("psm_metavalues")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let mv_st = mv_list.value(0);
+    let mv_st = mv_st.as_any().downcast_ref::<StructArray>().unwrap();
+    let src_col = mv_st
+        .column_by_name("source")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(src_col.value(0), "search-engine");
+    assert!(
+        src_col.is_null(1),
+        "new metavalue must have null extension field"
+    );
+
+    let mod_list = reloaded_ext
+        .batch
+        .column_by_name("modifications")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let mod_st = mod_list.value(0);
+    let mod_st = mod_st.as_any().downcast_ref::<StructArray>().unwrap();
+    let origin_col = mod_st
+        .column_by_name("origin")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(origin_col.value(0), "comet");
+    let pos_list = mod_st
+        .column_by_name("positions")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let pos_st = pos_list.value(0);
+    let pos_st = pos_st.as_any().downcast_ref::<StructArray>().unwrap();
+    let pos_tag_col = pos_st
+        .column_by_name("pos_tag")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(pos_tag_col.value(0), "orig-pos");
+
+    // 2. Companion snapshot binds proteins.parquet to the generation read by read_identifications.
+    let gen_dir = dir.join("gen_src.idparquet");
+    let seq = PeptideSequence::parse("ESKS[UNIMOD:21]SPR").unwrap();
+    let base_psm = PsmRecord {
+        row_index: 0,
+        sequence: seq.unmodified_string(),
+        peptidoform: seq.to_proforma_unimod(),
+        modifications: seq.to_idparquet_modifications(None),
+        precursor_charge: 2,
+        posterior_error_probability: 0.01,
+        is_decoy: false,
+        calculated_mz: seq.precursor_mz(2).unwrap(),
+        observed_mz: seq.precursor_mz(2).unwrap(),
+        reference_file_name: "s.mzML".to_string(),
+        scan: 1,
+        rt: 100.0,
+        spectrum_reference: "scan=1".to_string(),
+        score: 0.01,
+        score_type: "PEP".to_string(),
+        higher_score_better: false,
+        hit_index: 0,
+        search_rank: None,
+        peptide_identification_index: 0,
+        psm_metavalues: Vec::new(),
+        spectrum_metavalues: Vec::new(),
+        run_identifier: "run1".to_string(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+    let ds_a = IdDataset {
+        format: IdFormat::IdParquet,
+        source_path: gen_dir.clone(),
+        psms: vec![base_psm.clone()],
+        proteins: vec![ProteinRecord {
+            accession: "PROT_GEN_A".to_string(),
+            score: 0.0,
+            rank: 0,
+            sequence: String::new(),
+            description: String::new(),
+            is_decoy: false,
+            run_identifier: "run1".to_string(),
+        }],
+        source_idparquet: None,
+    };
+    write_identifications(&gen_dir, &ds_a, &ds_a.psms).unwrap();
+    let snap_loaded = read_identifications(&gen_dir).unwrap();
+    // Overwrite source directory on disk with generation B before publishing snap_loaded.
+    let ds_b = IdDataset {
+        proteins: vec![ProteinRecord {
+            accession: "PROT_GEN_B".to_string(),
+            score: 0.0,
+            rank: 0,
+            sequence: String::new(),
+            description: String::new(),
+            is_decoy: false,
+            run_identifier: "run1".to_string(),
+        }],
+        ..ds_a
+    };
+    write_identifications(&gen_dir, &ds_b, &ds_b.psms).unwrap();
+    let gen_out = dir.join("gen_out.idparquet");
+    write_identifications(&gen_out, &snap_loaded, &snap_loaded.psms).unwrap();
+    let gen_reloaded = read_identifications(&gen_out).unwrap();
+    assert_eq!(gen_reloaded.proteins[0].accession, "PROT_GEN_A");
+
+    // 3. Minimal sequence-only psms.parquet appends missing result columns and keeps custom columns.
+    let min_dir = dir.join("min_seq.idparquet");
+    fs::create_dir_all(&min_dir).unwrap();
+    let min_schema = Arc::new(Schema::new(vec![
+        Field::new("sequence", DataType::Utf8, true),
+        Field::new("custom_tag", DataType::Utf8, true),
+    ]));
+    let min_batch = RecordBatch::try_new(
+        min_schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![Some("ESKSSPR")])),
+            Arc::new(StringArray::from(vec![Some("keep-me")])),
+        ],
+    )
+    .unwrap();
+    let mf = File::create(min_dir.join("psms.parquet")).unwrap();
+    let mut mw = ArrowWriter::try_new(mf, min_schema, None).unwrap();
+    mw.write(&min_batch).unwrap();
+    mw.close().unwrap();
+
+    let min_loaded = read_identifications(&min_dir).unwrap();
+    let mut min_upd = min_loaded.psms.clone();
+    min_upd[0].peptidoform = "ESKS[UNIMOD:21]SPR".to_string();
+    min_upd[0]
+        .psm_metavalues
+        .push(MetaValue::double("AScore_1", 19.5));
+    let min_out = dir.join("min_out.idparquet");
+    write_identifications(&min_out, &min_loaded, &min_upd).unwrap();
+
+    let min_reloaded = read_idparquet(&min_out).unwrap();
+    assert_eq!(min_reloaded.psms[0].peptidoform, "ESKS[UNIMOD:21]SPR");
+    assert_eq!(min_reloaded.psms[0].get_meta("AScore_1"), Some("19.5"));
+    let custom_col = min_reloaded
+        .batch
+        .column_by_name("custom_tag")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(custom_col.value(0), "keep-me");
 
     let _ = fs::remove_dir_all(&dir);
 }

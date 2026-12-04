@@ -1,6 +1,8 @@
 //! Arrow/Parquet reader for `idParquet` (`psms.parquet` and `proteins.parquet`).
 
+use std::collections::HashMap;
 use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use arrow::array::ArrayRef;
@@ -14,10 +16,9 @@ use crate::idparquet::codec::{
     bool_at_any, extract_additional_scores, extract_metavalues, extract_modifications,
     extract_protein_accessions, f64_at_any, i32_at_any, str_at_any,
 };
-use crate::idparquet::{resolve_idparquet_path, IdParquetDataset, IdParquetError};
+use crate::idparquet::{resolve_idparquet_path, IdParquetDataset, IdParquetError, COMPANION_FILES};
 
-fn read_concatenated_batch(path: &Path) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
-    let file = File::open(path)?;
+fn read_concatenated_from_file(file: File) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
     let schema = builder.schema().clone();
     let reader = builder.build()?;
@@ -33,6 +34,10 @@ fn read_concatenated_batch(path: &Path) -> Result<(SchemaRef, RecordBatch), IdPa
         }
     };
     Ok((schema, batch))
+}
+
+fn read_concatenated_batch(path: &Path) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
+    read_concatenated_from_file(File::open(path)?)
 }
 
 struct PsmColumns<'a> {
@@ -165,12 +170,23 @@ pub fn read_idparquet<P: AsRef<Path>>(path: P) -> Result<IdParquetDataset, IdPar
     let cols = PsmColumns::from_batch(&batch);
     let psms = (0..n_rows).map(|row| cols.extract_row(row)).collect();
 
-    let prot_path = dir.join("proteins.parquet");
-    let proteins = if prot_path.is_file() {
-        read_proteins_parquet(&prot_path)?
-    } else {
-        Vec::new()
-    };
+    let mut companion_snapshots: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut proteins = Vec::new();
+    for companion in COMPANION_FILES {
+        let comp_path = dir.join(companion);
+        let mut file = match File::open(&comp_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw)?;
+        companion_snapshots.insert(companion.to_string(), raw);
+        if companion == "proteins.parquet" {
+            file.seek(SeekFrom::Start(0))?;
+            proteins = read_proteins_from_file(file)?;
+        }
+    }
 
     Ok(IdParquetDataset {
         source_dir: dir,
@@ -178,11 +194,12 @@ pub fn read_idparquet<P: AsRef<Path>>(path: P) -> Result<IdParquetDataset, IdPar
         batch,
         psms,
         proteins,
+        companion_snapshots,
     })
 }
 
-fn read_proteins_parquet(path: &Path) -> Result<Vec<ProteinRecord>, IdParquetError> {
-    let (_schema, batch) = read_concatenated_batch(path)?;
+fn read_proteins_from_file(file: File) -> Result<Vec<ProteinRecord>, IdParquetError> {
+    let (_schema, batch) = read_concatenated_from_file(file)?;
     let acc_col = batch.column_by_name("accession");
     let score_col = batch.column_by_name("score");
     let rank_col = batch.column_by_name("rank");

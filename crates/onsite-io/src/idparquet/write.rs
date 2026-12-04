@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,14 +23,8 @@ use crate::idparquet::codec::{
 };
 use crate::idparquet::{
     create_unique_tmp_file, normalize_idparquet_out_dir, same_path, write_parquet_staged,
-    IdParquetDataset, IdParquetError,
+    IdParquetDataset, IdParquetError, COMPANION_FILES,
 };
-
-const COMPANION_FILES: [&str; 3] = [
-    "proteins.parquet",
-    "search_params.parquet",
-    "protein_groups.parquet",
-];
 
 fn select_site_scores(psm: &PsmRecord) -> Option<HashMap<usize, f64>> {
     let st = psm.score_type.to_ascii_lowercase();
@@ -135,8 +130,12 @@ fn merge_regenerated_mods(
     merged
 }
 
-fn commit_staged(out_dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), IdParquetError> {
-    if staged.len() == 1 {
+fn commit_staged(
+    out_dir: &Path,
+    staged: &[(PathBuf, PathBuf)],
+    removals: &[PathBuf],
+) -> Result<(), IdParquetError> {
+    if staged.len() == 1 && removals.is_empty() {
         let (tmp, dst) = &staged[0];
         if let Err(e) = fs::rename(tmp, dst) {
             let _ = fs::remove_file(tmp);
@@ -144,28 +143,15 @@ fn commit_staged(out_dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), Id
         }
         return Ok(());
     }
-    let mut backups: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(staged.len());
+    let mut backups: Vec<(PathBuf, Option<PathBuf>)> =
+        Vec::with_capacity(staged.len() + removals.len());
     for (tmp, dst) in staged {
-        let backup = if dst.exists() {
-            let stem = dst
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".to_string());
-            let (bak, _f) = match create_unique_tmp_file(out_dir, &format!("{stem}.bak")) {
-                Ok(v) => v,
-                Err(e) => {
-                    rollback_staged(&backups, staged);
-                    return Err(e.into());
-                }
-            };
-            let _ = fs::remove_file(&bak);
-            if let Err(e) = fs::rename(dst, &bak) {
+        let backup = match backup_existing(out_dir, dst) {
+            Ok(b) => b,
+            Err(e) => {
                 rollback_staged(&backups, staged);
-                return Err(e.into());
+                return Err(e);
             }
-            Some(bak)
-        } else {
-            None
         };
         if let Err(e) = fs::rename(tmp, dst) {
             if let Some(ref bak) = backup {
@@ -176,12 +162,48 @@ fn commit_staged(out_dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), Id
         }
         backups.push((dst.clone(), backup));
     }
+    for rm_dst in removals {
+        if !rm_dst.exists() {
+            continue;
+        }
+        let backup = match backup_existing(out_dir, rm_dst) {
+            Ok(b) => b,
+            Err(e) => {
+                rollback_staged(&backups, staged);
+                return Err(e);
+            }
+        };
+        backups.push((rm_dst.clone(), backup));
+    }
     for (_, bak_opt) in backups {
         if let Some(bak) = bak_opt {
             let _ = fs::remove_file(bak);
         }
     }
     Ok(())
+}
+
+fn backup_existing(out_dir: &Path, dst: &Path) -> Result<Option<PathBuf>, IdParquetError> {
+    let meta = match fs::symlink_metadata(dst) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("cannot replace directory {}", dst.display()),
+        )
+        .into());
+    }
+    let stem = dst
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let (bak, _f) = create_unique_tmp_file(out_dir, &format!("{stem}.bak"))?;
+    let _ = fs::remove_file(&bak);
+    fs::rename(dst, &bak)?;
+    Ok(Some(bak))
 }
 
 fn rollback_staged(backups: &[(PathBuf, Option<PathBuf>)], staged: &[(PathBuf, PathBuf)]) {
@@ -194,10 +216,20 @@ fn rollback_staged(backups: &[(PathBuf, Option<PathBuf>)], staged: &[(PathBuf, P
     cleanup_staged(staged);
 }
 
+fn default_metavalues_field(name: &str) -> Field {
+    let mv_sf = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("value", DataType::Utf8, true),
+        Field::new("value_type", DataType::Utf8, true),
+    ]);
+    let mv_ef = Arc::new(Field::new("element", DataType::Struct(mv_sf), true));
+    Field::new(name, DataType::List(mv_ef), true)
+}
+
 fn build_updated_batch(
     dataset: &IdParquetDataset,
     updated_psms: &[PsmRecord],
-) -> Result<RecordBatch, IdParquetError> {
+) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
     let schema = dataset.schema.clone();
     let n_rows = dataset.batch.num_rows();
     let mut by_row: Vec<Option<&PsmRecord>> = vec![None; n_rows];
@@ -215,20 +247,35 @@ fn build_updated_batch(
         })
         .collect();
 
+    let mut out_fields: Vec<Arc<Field>> = schema.fields().iter().cloned().collect();
     let mut new_columns: Vec<ArrayRef> = dataset.batch.columns().to_vec();
-    let pf_idx = schema.index_of("peptidoform")?;
+
     let pf_arr: ArrayRef = Arc::new(
         ordered
             .iter()
             .map(|p| Some(p.peptidoform.as_str()))
             .collect::<StringArray>(),
     );
-    new_columns[pf_idx] = cast_if_needed(pf_arr, schema.field(pf_idx).data_type())?;
+    if let Ok(pf_idx) = schema.index_of("peptidoform") {
+        new_columns[pf_idx] = cast_if_needed(pf_arr, schema.field(pf_idx).data_type())?;
+    } else {
+        out_fields.push(Arc::new(Field::new("peptidoform", DataType::Utf8, true)));
+        new_columns.push(pf_arr);
+    }
 
-    let mv_idx = schema.index_of("psm_metavalues")?;
-    new_columns[mv_idx] = build_metavalues_array(schema.field(mv_idx), &ordered)?;
+    if let Ok(mv_idx) = schema.index_of("psm_metavalues") {
+        new_columns[mv_idx] = build_metavalues_array(
+            schema.field(mv_idx),
+            &ordered,
+            Some(dataset.batch.column(mv_idx)),
+        )?;
+    } else {
+        let field = default_metavalues_field("psm_metavalues");
+        let arr = build_metavalues_array(&field, &ordered, None)?;
+        out_fields.push(Arc::new(field));
+        new_columns.push(arr);
+    }
 
-    let mods_idx = schema.index_of("modifications")?;
     let mods_per_row: Vec<Vec<ModificationEntry>> = ordered
         .iter()
         .enumerate()
@@ -243,34 +290,51 @@ fn build_updated_batch(
             }
         })
         .collect();
-    new_columns[mods_idx] = build_modifications_array(schema.field(mods_idx), &mods_per_row)?;
+    if let Ok(mods_idx) = schema.index_of("modifications") {
+        new_columns[mods_idx] = build_modifications_array(
+            schema.field(mods_idx),
+            &mods_per_row,
+            Some(dataset.batch.column(mods_idx)),
+        )?;
+    } else {
+        let (mod_ef, _, _, _) = default_mod_fields();
+        let field = Field::new("modifications", DataType::List(mod_ef), true);
+        let arr = build_modifications_array(&field, &mods_per_row, None)?;
+        out_fields.push(Arc::new(field));
+        new_columns.push(arr);
+    }
 
-    Ok(RecordBatch::try_new(schema, new_columns)?)
+    let out_schema = Arc::new(Schema::new_with_metadata(
+        out_fields,
+        schema.metadata().clone(),
+    ));
+    let batch = RecordBatch::try_new(out_schema.clone(), new_columns)?;
+    Ok((out_schema, batch))
 }
 
-fn stage_source_companions(
-    source_dir: &Path,
+fn stage_snapshot_companions(
+    snapshots: &HashMap<String, Vec<u8>>,
     out_dir: &Path,
     staged: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(), IdParquetError> {
     for companion in COMPANION_FILES {
-        let src = source_dir.join(companion);
+        let Some(raw) = snapshots.get(companion) else {
+            continue;
+        };
         let dst = out_dir.join(companion);
-        if src.is_file() {
-            let (tmp, _f) = match create_unique_tmp_file(out_dir, companion) {
-                Ok(v) => v,
-                Err(e) => {
-                    cleanup_staged(staged);
-                    return Err(e.into());
-                }
-            };
-            if let Err(e) = fs::copy(&src, &tmp) {
-                let _ = fs::remove_file(&tmp);
+        let (tmp, mut file) = match create_unique_tmp_file(out_dir, companion) {
+            Ok(v) => v,
+            Err(e) => {
                 cleanup_staged(staged);
                 return Err(e.into());
             }
-            staged.push((tmp, dst));
+        };
+        if let Err(e) = file.write_all(raw).and_then(|()| file.flush()) {
+            let _ = fs::remove_file(&tmp);
+            cleanup_staged(staged);
+            return Err(e.into());
         }
+        staged.push((tmp, dst));
     }
     Ok(())
 }
@@ -286,42 +350,24 @@ pub fn write_idparquet_updated<P: AsRef<Path>>(
     updated_psms: &[PsmRecord],
 ) -> Result<PathBuf, IdParquetError> {
     let out_dir = normalize_idparquet_out_dir(out_path);
-    let schema = dataset.schema.clone();
-    let has_required = schema.index_of("peptidoform").is_ok()
-        && schema.index_of("psm_metavalues").is_ok()
-        && schema.index_of("modifications").is_ok();
-    if !has_required {
-        return Err(IdParquetError::UnsupportedSchema(
-            "psms.parquet".to_string(),
-            "source idParquet schema is missing one or more required result columns (peptidoform, psm_metavalues, modifications)".to_string(),
-        ));
-    }
-
-    let out_batch = build_updated_batch(dataset, updated_psms)?;
+    let (out_schema, out_batch) = build_updated_batch(dataset, updated_psms)?;
     fs::create_dir_all(&out_dir)?;
 
     let in_place = same_path(&dataset.source_dir, &out_dir);
     let mut staged = vec![(
-        write_parquet_staged(&out_dir, "psms.parquet", schema, &out_batch)?,
+        write_parquet_staged(&out_dir, "psms.parquet", out_schema, &out_batch)?,
         out_dir.join("psms.parquet"),
     )];
+    let mut removals: Vec<PathBuf> = Vec::new();
     if !in_place {
-        stage_source_companions(&dataset.source_dir, &out_dir, &mut staged)?;
-    }
-    commit_staged(&out_dir, &staged)?;
-
-    if !in_place {
+        stage_snapshot_companions(&dataset.companion_snapshots, &out_dir, &mut staged)?;
         for companion in COMPANION_FILES {
-            if !dataset.source_dir.join(companion).is_file() {
-                let dst = out_dir.join(companion);
-                match fs::remove_file(&dst) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
+            if !dataset.companion_snapshots.contains_key(companion) {
+                removals.push(out_dir.join(companion));
             }
         }
     }
+    commit_staged(&out_dir, &staged, &removals)?;
     Ok(out_dir)
 }
 
@@ -461,7 +507,7 @@ fn build_scratch_batch(
                 .map(|p| Some(p.peptidoform.as_str()))
                 .collect::<StringArray>(),
         ),
-        build_modifications_array(&parts.mod_field, &mods_per_row)?,
+        build_modifications_array(&parts.mod_field, &mods_per_row, None)?,
         Arc::new(
             psms.iter()
                 .map(|p| Some(p.precursor_charge))
@@ -537,7 +583,7 @@ fn build_scratch_batch(
                 .map(|p| Some(p.peptide_identification_index))
                 .collect::<Int32Array>(),
         ),
-        build_metavalues_array(&parts.psm_mv_field, &refs)?,
+        build_metavalues_array(&parts.psm_mv_field, &refs, None)?,
         build_spec_metavalues_array(&parts.spec_mv_field, &refs)?,
         Arc::new(
             psms.iter()
@@ -595,7 +641,7 @@ pub fn write_idparquet_from_scratch<P: AsRef<Path>>(
         }
     }
 
-    commit_staged(&out_dir, &staged)?;
+    commit_staged(&out_dir, &staged, &[])?;
     Ok(out_dir)
 }
 

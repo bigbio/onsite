@@ -9,7 +9,7 @@ use arrow::array::{
     StringViewArray, StructArray, UInt32Array, UInt64Array,
 };
 use arrow::buffer::OffsetBuffer;
-use arrow::compute::cast;
+use arrow::compute::{cast, take};
 use arrow::datatypes::{DataType, Field, Fields};
 use onsite_core::psm::{
     AdditionalScore, MetaValue, ModPosition, ModificationEntry, ProteinEvidence, PsmRecord,
@@ -315,6 +315,38 @@ fn unwrap_list_struct(
     Ok((is_large, ef, sf))
 }
 
+fn flatten_list_struct(arr: &ArrayRef) -> Option<(Vec<(usize, usize)>, &StructArray)> {
+    if let Some(la) = arr.as_any().downcast_ref::<ListArray>() {
+        let st = la.values().as_any().downcast_ref::<StructArray>()?;
+        let offsets = la.value_offsets();
+        let ranges = (0..la.len())
+            .map(|row| {
+                if la.is_null(row) {
+                    (0, 0)
+                } else {
+                    (offsets[row] as usize, offsets[row + 1] as usize)
+                }
+            })
+            .collect();
+        return Some((ranges, st));
+    }
+    if let Some(la) = arr.as_any().downcast_ref::<LargeListArray>() {
+        let st = la.values().as_any().downcast_ref::<StructArray>()?;
+        let offsets = la.value_offsets();
+        let ranges = (0..la.len())
+            .map(|row| {
+                if la.is_null(row) {
+                    (0, 0)
+                } else {
+                    (offsets[row] as usize, offsets[row + 1] as usize)
+                }
+            })
+            .collect();
+        return Some((ranges, st));
+    }
+    None
+}
+
 fn extension_null_array(
     parent_col: &str,
     field: &Field,
@@ -332,9 +364,78 @@ fn extension_null_array(
     Ok(new_null_array(field.data_type(), len))
 }
 
+fn take_extension_field(
+    parent_col: &str,
+    field: &Field,
+    src_struct: Option<&StructArray>,
+    indices: Option<&UInt32Array>,
+    len: usize,
+) -> Result<ArrayRef, IdParquetError> {
+    if let (Some(st), Some(idx_arr)) = (src_struct, indices) {
+        if let Some(src_col) = st.column_by_name(field.name()) {
+            if !field.is_nullable() && idx_arr.null_count() > 0 {
+                return Err(IdParquetError::UnsupportedSchema(
+                    parent_col.to_string(),
+                    format!(
+                        "cannot populate required non-nullable extension field '{}' for new entries",
+                        field.name()
+                    ),
+                ));
+            }
+            let taken = take(src_col.as_ref(), idx_arr, None)?;
+            return cast_if_needed(taken, field.data_type());
+        }
+    }
+    extension_null_array(parent_col, field, len)
+}
+
+fn match_metavalue_source_indices(
+    slices: &[&[MetaValue]],
+    row_ranges: &[(usize, usize)],
+    src_st: &StructArray,
+) -> UInt32Array {
+    let src_names = src_st.column_by_name("name");
+    let src_vals = src_st.column_by_name("value");
+    let src_types = src_st.column_by_name("value_type");
+    let total: usize = slices.iter().map(|s| s.len()).sum();
+    let mut indices: Vec<Option<u32>> = Vec::with_capacity(total);
+
+    for (row_i, slice) in slices.iter().enumerate() {
+        let (start, end) = row_ranges.get(row_i).copied().unwrap_or((0, 0));
+        let mut src_entries: Vec<(usize, String, String, String)> = Vec::new();
+        for idx in start..end {
+            if !src_st.is_null(idx) {
+                src_entries.push((
+                    idx,
+                    str_at_any(src_names, idx),
+                    str_at_any(src_vals, idx),
+                    str_at_any(src_types, idx),
+                ));
+            }
+        }
+        let mut used = vec![false; src_entries.len()];
+        for mv in *slice {
+            let found = src_entries
+                .iter()
+                .enumerate()
+                .position(|(k, (_, n, v, t))| {
+                    !used[k] && n == &mv.name && v == &mv.value && t == &mv.value_type
+                });
+            if let Some(k) = found {
+                used[k] = true;
+                indices.push(Some(src_entries[k].0 as u32));
+            } else {
+                indices.push(None);
+            }
+        }
+    }
+    UInt32Array::from(indices)
+}
+
 fn build_metavalues_from_slices(
     target_field: &Field,
     slices: &[&[MetaValue]],
+    source_col: Option<&ArrayRef>,
 ) -> Result<ArrayRef, IdParquetError> {
     let (is_large, elem_field, struct_fields) =
         unwrap_list_struct(target_field.name(), target_field.data_type())?;
@@ -354,6 +455,18 @@ fn build_metavalues_from_slices(
         }
     }
 
+    let has_ext = struct_fields
+        .iter()
+        .any(|f| !matches!(f.name().as_str(), "name" | "value" | "value_type"));
+    let src_flat = if has_ext {
+        source_col.and_then(flatten_list_struct)
+    } else {
+        None
+    };
+    let take_idx = src_flat
+        .as_ref()
+        .map(|(ranges, st)| match_metavalue_source_indices(slices, ranges, st));
+
     let mut children: Vec<ArrayRef> = Vec::with_capacity(struct_fields.len());
     for f in struct_fields.iter() {
         let child = match f.name().as_str() {
@@ -362,7 +475,13 @@ fn build_metavalues_from_slices(
             "value_type" => {
                 cast_if_needed(Arc::new(StringArray::from(types.clone())), f.data_type())?
             }
-            _ => extension_null_array(target_field.name(), f, total)?,
+            _ => take_extension_field(
+                target_field.name(),
+                f,
+                src_flat.as_ref().map(|(_, st)| *st),
+                take_idx.as_ref(),
+                total,
+            )?,
         };
         children.push(child);
     }
@@ -374,12 +493,13 @@ fn build_metavalues_from_slices(
 pub(crate) fn build_metavalues_array(
     target_field: &Field,
     ordered: &[&PsmRecord],
+    source_col: Option<&ArrayRef>,
 ) -> Result<ArrayRef, IdParquetError> {
     let slices: Vec<&[MetaValue]> = ordered
         .iter()
         .map(|p| p.psm_metavalues.as_slice())
         .collect();
-    build_metavalues_from_slices(target_field, &slices)
+    build_metavalues_from_slices(target_field, &slices, source_col)
 }
 
 pub(crate) fn build_spec_metavalues_array(
@@ -390,7 +510,79 @@ pub(crate) fn build_spec_metavalues_array(
         .iter()
         .map(|p| p.spectrum_metavalues.as_slice())
         .collect();
-    build_metavalues_from_slices(target_field, &slices)
+    build_metavalues_from_slices(target_field, &slices, None)
+}
+
+fn match_modification_source_indices(
+    mods_per_row: &[Vec<ModificationEntry>],
+    row_ranges: &[(usize, usize)],
+    src_mod_st: &StructArray,
+    src_pos_flat: Option<&(Vec<(usize, usize)>, &StructArray)>,
+) -> (UInt32Array, UInt32Array) {
+    let src_names = src_mod_st.column_by_name("name");
+    let src_accs = src_mod_st.column_by_name("accession");
+    let total_mods: usize = mods_per_row.iter().map(|v| v.len()).sum();
+    let mut mod_indices: Vec<Option<u32>> = Vec::with_capacity(total_mods);
+    let mut pos_indices: Vec<Option<u32>> = Vec::new();
+
+    for (row_i, mods) in mods_per_row.iter().enumerate() {
+        let (start, end) = row_ranges.get(row_i).copied().unwrap_or((0, 0));
+        let mut src_mods: Vec<(usize, String, String)> = Vec::new();
+        for idx in start..end {
+            if !src_mod_st.is_null(idx) {
+                src_mods.push((idx, str_at_any(src_accs, idx), str_at_any(src_names, idx)));
+            }
+        }
+        let mut used_mods = vec![false; src_mods.len()];
+        for m in mods {
+            let found_mod = src_mods
+                .iter()
+                .enumerate()
+                .position(|(k, (_, acc, name))| {
+                    !used_mods[k] && acc == &m.accession && name == &m.name
+                })
+                .or_else(|| {
+                    src_mods.iter().enumerate().position(|(k, (_, acc, name))| {
+                        !used_mods[k]
+                            && ((!m.accession.is_empty() && acc == &m.accession)
+                                || (!m.name.is_empty() && name == &m.name))
+                    })
+                });
+            let src_mod_idx = found_mod.map(|k| {
+                used_mods[k] = true;
+                src_mods[k].0
+            });
+            mod_indices.push(src_mod_idx.map(|i| i as u32));
+
+            let mut src_positions: Vec<(usize, String)> = Vec::new();
+            if let (Some(mi), Some((pos_ranges, pos_st))) = (src_mod_idx, src_pos_flat) {
+                let (ps, pe) = pos_ranges.get(mi).copied().unwrap_or((0, 0));
+                let pcol = pos_st.column_by_name("position");
+                for pi in ps..pe {
+                    if !pos_st.is_null(pi) {
+                        src_positions.push((pi, str_at_any(pcol, pi)));
+                    }
+                }
+            }
+            let mut used_pos = vec![false; src_positions.len()];
+            for pos in &m.positions {
+                let found_pos = src_positions
+                    .iter()
+                    .enumerate()
+                    .position(|(k, (_, pstr))| !used_pos[k] && pstr == &pos.position);
+                if let Some(k) = found_pos {
+                    used_pos[k] = true;
+                    pos_indices.push(Some(src_positions[k].0 as u32));
+                } else {
+                    pos_indices.push(None);
+                }
+            }
+        }
+    }
+    (
+        UInt32Array::from(mod_indices),
+        UInt32Array::from(pos_indices),
+    )
 }
 
 fn build_positions_array(
@@ -398,6 +590,8 @@ fn build_positions_array(
     pos_lengths: &[usize],
     pos_strs: &[Option<&str>],
     pos_scores: &[Option<f64>],
+    src_pos_st: Option<&StructArray>,
+    pos_take_idx: Option<&UInt32Array>,
 ) -> Result<ArrayRef, IdParquetError> {
     let (pos_large, pos_ef, pos_sf) = unwrap_list_struct("positions", field.data_type())?;
     let total_pos = pos_strs.len();
@@ -412,7 +606,7 @@ fn build_positions_array(
                 Arc::new(Float64Array::from(pos_scores.to_vec())),
                 pf.data_type(),
             )?,
-            _ => extension_null_array("positions", pf, total_pos)?,
+            _ => take_extension_field("positions", pf, src_pos_st, pos_take_idx, total_pos)?,
         };
         pos_children.push(pc);
     }
@@ -423,6 +617,7 @@ fn build_positions_array(
 pub(crate) fn build_modifications_array(
     target_field: &Field,
     mods_per_row: &[Vec<ModificationEntry>],
+    source_col: Option<&ArrayRef>,
 ) -> Result<ArrayRef, IdParquetError> {
     let (outer_large, outer_ef, mod_sf) =
         unwrap_list_struct(target_field.name(), target_field.data_type())?;
@@ -448,6 +643,31 @@ pub(crate) fn build_modifications_array(
         }
     }
 
+    let has_mod_ext = mod_sf
+        .iter()
+        .any(|f| !matches!(f.name().as_str(), "name" | "accession" | "positions"));
+    let has_pos_ext = mod_sf
+        .iter()
+        .find(|f| f.name() == "positions")
+        .and_then(|f| unwrap_list_struct("positions", f.data_type()).ok())
+        .is_some_and(|(_, _, psf)| {
+            psf.iter()
+                .any(|pf| !matches!(pf.name().as_str(), "position" | "scores"))
+        });
+
+    let src_mod_flat = if has_mod_ext || has_pos_ext {
+        source_col.and_then(flatten_list_struct)
+    } else {
+        None
+    };
+    let src_pos_flat = src_mod_flat
+        .as_ref()
+        .and_then(|(_, st)| st.column_by_name("positions"))
+        .and_then(flatten_list_struct);
+    let take_indices = src_mod_flat.as_ref().map(|(ranges, st)| {
+        match_modification_source_indices(mods_per_row, ranges, st, src_pos_flat.as_ref())
+    });
+
     let mut mod_children: Vec<ArrayRef> = Vec::with_capacity(mod_sf.len());
     for f in mod_sf.iter() {
         let child = match f.name().as_str() {
@@ -458,8 +678,21 @@ pub(crate) fn build_modifications_array(
             "accession" => {
                 cast_if_needed(Arc::new(StringArray::from(mod_accs.clone())), f.data_type())?
             }
-            "positions" => build_positions_array(f, &pos_lengths, &pos_strs, &pos_scores)?,
-            _ => extension_null_array(target_field.name(), f, total_mods)?,
+            "positions" => build_positions_array(
+                f,
+                &pos_lengths,
+                &pos_strs,
+                &pos_scores,
+                src_pos_flat.as_ref().map(|(_, st)| *st),
+                take_indices.as_ref().map(|(_, pi)| pi),
+            )?,
+            _ => take_extension_field(
+                target_field.name(),
+                f,
+                src_mod_flat.as_ref().map(|(_, st)| *st),
+                take_indices.as_ref().map(|(mi, _)| mi),
+                total_mods,
+            )?,
         };
         mod_children.push(child);
     }

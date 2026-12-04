@@ -13,6 +13,7 @@ mod write;
 pub use read::read_idparquet;
 pub use write::{write_idparquet_from_scratch, write_idparquet_updated};
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +41,12 @@ pub enum IdParquetError {
     UnsupportedSchema(String, String),
 }
 
+pub(crate) const COMPANION_FILES: [&str; 3] = [
+    "proteins.parquet",
+    "search_params.parquet",
+    "protein_groups.parquet",
+];
+
 #[derive(Debug, Clone)]
 pub struct IdParquetDataset {
     pub source_dir: PathBuf,
@@ -47,6 +54,7 @@ pub struct IdParquetDataset {
     pub batch: RecordBatch,
     pub psms: Vec<PsmRecord>,
     pub proteins: Vec<ProteinRecord>,
+    pub(crate) companion_snapshots: HashMap<String, Vec<u8>>,
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
