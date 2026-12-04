@@ -1,0 +1,15 @@
+[package]
+name = "onsite-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Rust PTM site localization algorithms: AScore, PhosphoRS, LucXor (LuciPHOr2), and decoy-AA FLR"
+
+[dependencies]
+log.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+serde.workspace = true

@@ -1,0 +1,595 @@
+//! Subcommand implementations for the `onsite` CLI.
+//!
+//! Each handler validates flags up front, loads spectra and identifications, invokes the
+//! corresponding `onsite-core` batch pipeline, writes results in the requested format, and
+//! logs stage timings and summaries through the `log` facade.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use onsite_core::ascore::{run_ascore_batch, AScoreConfig};
+use onsite_core::decoy_flr::{compute_decoy_flr, format_curve_csv, sites_at_flr, LocalizationTool};
+use onsite_core::lucxor::config::{FragmentMethod, LucXorConfig};
+use onsite_core::lucxor::run_lucxor_batch;
+use onsite_core::merge::merge_algorithm_results;
+use onsite_core::phosphors::{run_phosphors_batch, PhosphoRSConfig};
+use onsite_core::psm::PsmRecord;
+use onsite_io::{
+    detect_output_format, read_identifications, write_identifications, IdDataset, SpectrumStore,
+};
+
+use crate::{FragMethodArg, TolUnit};
+
+const MAX_THREADS: usize = 256;
+const DEFAULT_MIN_PSMS_MODEL: usize = 50;
+const DEFAULT_SEED: u64 = 42;
+const MAX_CHARGE_STATE_LIMIT: i32 = 50;
+
+pub(crate) struct CommonArgs {
+    pub in_file: PathBuf,
+    pub id_file: PathBuf,
+    pub out_file: PathBuf,
+    pub fragment_mass_tolerance: f64,
+    pub fragment_mass_unit: TolUnit,
+    pub threads: usize,
+    pub add_decoys: bool,
+    pub compute_all_scores: bool,
+}
+
+pub(crate) struct LucxorArgs {
+    pub input_spectrum: PathBuf,
+    pub input_id: PathBuf,
+    pub output: PathBuf,
+    pub fragment_method: FragMethodArg,
+    pub fragment_mass_tolerance: f64,
+    pub fragment_mass_unit: TolUnit,
+    pub min_mz: f64,
+    pub target_modifications: Vec<String>,
+    pub neutral_losses: Vec<String>,
+    pub decoy_mass: f64,
+    pub max_charge_state: i32,
+    pub max_peptide_length: usize,
+    pub max_num_perm: usize,
+    pub modeling_score_threshold: Option<f64>,
+    pub scoring_threshold: f64,
+    pub min_num_psms_model: usize,
+    pub threads: usize,
+    pub seed: u64,
+    pub disable_split_by_charge: bool,
+    pub add_decoys: bool,
+    pub compute_all_scores: bool,
+}
+
+pub(crate) struct AllArgs {
+    pub in_file: PathBuf,
+    pub id_file: PathBuf,
+    pub out_file: PathBuf,
+    pub fragment_mass_tolerance: f64,
+    pub fragment_mass_unit: TolUnit,
+    pub fragment_method: FragMethodArg,
+    pub threads: usize,
+    pub add_decoys: bool,
+    pub modeling_score_threshold: Option<f64>,
+    pub min_num_psms_model: usize,
+    pub seed: u64,
+}
+
+pub(crate) struct DecoyFlrArgs {
+    pub ascore: Option<PathBuf>,
+    pub phosphors: Option<PathBuf>,
+    pub lucxor: Option<PathBuf>,
+    pub q_value_threshold: f64,
+    pub flr_threshold: f64,
+    pub no_collapse: bool,
+    pub out_prefix: Option<String>,
+}
+
+fn configure_threads(threads: usize) -> usize {
+    let n = if threads == 0 {
+        std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+    } else {
+        threads.min(MAX_THREADS)
+    };
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(n)
+        .build_global();
+    n
+}
+
+fn validate_positive_finite(name: &str, v: f64) -> Result<(), Box<dyn std::error::Error>> {
+    if !v.is_finite() || v <= 0.0 {
+        return Err(format!("--{name} must be finite and > 0 (got {v})").into());
+    }
+    Ok(())
+}
+
+fn load_inputs(
+    in_file: &Path,
+    id_file: &Path,
+) -> Result<(SpectrumStore, IdDataset), Box<dyn std::error::Error>> {
+    let t_spec = Instant::now();
+    log::info!(target: "input", "loading spectra from {}", in_file.display());
+    let store = SpectrumStore::from_mzml(in_file, Some(2))?;
+    log::info!(
+        target: "input",
+        "loaded {} spectra in {:.3} s",
+        store.len(),
+        t_spec.elapsed().as_secs_f64()
+    );
+
+    let t_id = Instant::now();
+    let dataset = read_identifications(id_file)?;
+    log::info!(
+        target: "input",
+        "loaded {} PSMs ({}) from {} in {:.3} s",
+        dataset.psms.len(),
+        dataset.format.as_str(),
+        dataset.source_path.display(),
+        t_id.elapsed().as_secs_f64()
+    );
+    Ok((store, dataset))
+}
+
+fn default_lucxor_for_all(
+    fragment_mass_tolerance: f64,
+    fragment_mass_unit: TolUnit,
+    fragment_method: FragMethodArg,
+    add_decoys: bool,
+    modeling_score_threshold: Option<f64>,
+    min_num_psms_model: usize,
+    seed: u64,
+) -> LucXorConfig {
+    let mut target_mods = vec![
+        "Phospho (S)".to_string(),
+        "Phospho (T)".to_string(),
+        "Phospho (Y)".to_string(),
+    ];
+    if add_decoys {
+        target_mods.push("PhosphoDecoy (A)".to_string());
+    }
+    LucXorConfig {
+        fragment_method: match fragment_method {
+            FragMethodArg::Cid => FragmentMethod::Cid,
+            FragMethodArg::Hcd => FragmentMethod::Hcd,
+        },
+        fragment_mass_tolerance,
+        fragment_mass_unit_ppm: fragment_mass_unit == TolUnit::Ppm,
+        target_modifications: target_mods,
+        modeling_score_threshold,
+        min_num_psms_model,
+        seed,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn run_ascore(args: CommonArgs) -> Result<(), Box<dyn std::error::Error>> {
+    validate_positive_finite("fragment-mass-tolerance", args.fragment_mass_tolerance)?;
+    detect_output_format(&args.out_file)?;
+    if args.compute_all_scores {
+        let lcfg = default_lucxor_for_all(
+            args.fragment_mass_tolerance,
+            args.fragment_mass_unit,
+            FragMethodArg::Cid,
+            args.add_decoys,
+            None,
+            DEFAULT_MIN_PSMS_MODEL,
+            DEFAULT_SEED,
+        );
+        return run_all_pipeline(&args, lcfg);
+    }
+
+    let t0 = Instant::now();
+    let n_threads = configure_threads(args.threads);
+    log::debug!(target: "run", "AScore with {n_threads} thread(s)");
+    let (store, dataset) = load_inputs(&args.in_file, &args.id_file)?;
+
+    let cfg = AScoreConfig {
+        fragment_mass_tolerance: args.fragment_mass_tolerance,
+        fragment_tolerance_ppm: args.fragment_mass_unit == TolUnit::Ppm,
+        add_decoys: args.add_decoys,
+        ..Default::default()
+    };
+
+    let t_run = Instant::now();
+    let (updated, stats) = run_ascore_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &cfg,
+    );
+    let score_secs = t_run.elapsed().as_secs_f64();
+
+    let out_dir = write_identifications(&args.out_file, &dataset, &updated)?;
+    log::info!(
+        target: "summary",
+        "AScore complete: total={} processed={} phospho={} relocated={} errors={} score_time={:.3}s total_time={:.3}s -> {}",
+        stats.total,
+        stats.processed,
+        stats.phospho,
+        stats.relocated,
+        stats.errors,
+        score_secs,
+        t0.elapsed().as_secs_f64(),
+        out_dir.display(),
+    );
+    Ok(())
+}
+
+pub(crate) fn run_phosphors(args: CommonArgs) -> Result<(), Box<dyn std::error::Error>> {
+    validate_positive_finite("fragment-mass-tolerance", args.fragment_mass_tolerance)?;
+    detect_output_format(&args.out_file)?;
+    if args.compute_all_scores {
+        let lcfg = default_lucxor_for_all(
+            args.fragment_mass_tolerance,
+            args.fragment_mass_unit,
+            FragMethodArg::Cid,
+            args.add_decoys,
+            None,
+            DEFAULT_MIN_PSMS_MODEL,
+            DEFAULT_SEED,
+        );
+        return run_all_pipeline(&args, lcfg);
+    }
+
+    let t0 = Instant::now();
+    let n_threads = configure_threads(args.threads);
+    log::debug!(target: "run", "PhosphoRS with {n_threads} thread(s)");
+    let (store, dataset) = load_inputs(&args.in_file, &args.id_file)?;
+
+    let cfg = PhosphoRSConfig {
+        fragment_tolerance: args.fragment_mass_tolerance,
+        fragment_method_ppm: args.fragment_mass_unit == TolUnit::Ppm,
+        add_decoys: args.add_decoys,
+        ..Default::default()
+    };
+
+    let t_run = Instant::now();
+    let (updated, stats) = run_phosphors_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &cfg,
+    );
+    let score_secs = t_run.elapsed().as_secs_f64();
+
+    let out_dir = write_identifications(&args.out_file, &dataset, &updated)?;
+    log::info!(
+        target: "summary",
+        "PhosphoRS complete: total={} processed={} phospho={} relocated={} errors={} score_time={:.3}s total_time={:.3}s -> {}",
+        stats.total,
+        stats.processed,
+        stats.phospho,
+        stats.relocated,
+        stats.errors,
+        score_secs,
+        t0.elapsed().as_secs_f64(),
+        out_dir.display(),
+    );
+    Ok(())
+}
+
+pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Error>> {
+    validate_positive_finite("fragment-mass-tolerance", args.fragment_mass_tolerance)?;
+    if !args.min_mz.is_finite() || args.min_mz < 0.0 {
+        return Err(format!("--min-mz must be finite and >= 0 (got {})", args.min_mz).into());
+    }
+    if !args.decoy_mass.is_finite() {
+        return Err(format!("--decoy-mass must be finite (got {})", args.decoy_mass).into());
+    }
+    if !(1..=MAX_CHARGE_STATE_LIMIT).contains(&args.max_charge_state) {
+        return Err(format!(
+            "--max-charge-state must be in 1..={MAX_CHARGE_STATE_LIMIT} (got {})",
+            args.max_charge_state
+        )
+        .into());
+    }
+    if args.max_num_perm == 0 {
+        return Err("--max-num-perm must be >= 1".into());
+    }
+    if args.min_num_psms_model < 2 {
+        return Err(format!(
+            "--min-num-psms-model must be >= 2 (got {})",
+            args.min_num_psms_model
+        )
+        .into());
+    }
+    detect_output_format(&args.output)?;
+
+    let mut parsed_targets: Vec<String> = if args.target_modifications.is_empty() {
+        vec![
+            "Phospho (S)".to_string(),
+            "Phospho (T)".to_string(),
+            "Phospho (Y)".to_string(),
+        ]
+    } else {
+        args.target_modifications
+            .iter()
+            .flat_map(|s| s.split(',').map(|x| x.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let decoys = args.add_decoys || parsed_targets.iter().any(|m| m.contains("PhosphoDecoy"));
+    if args.add_decoys && !parsed_targets.iter().any(|m| m.contains("PhosphoDecoy")) {
+        parsed_targets.push("PhosphoDecoy (A)".to_string());
+    }
+
+    let parsed_nl = if args.neutral_losses.is_empty() {
+        vec!["sty -H3PO4 -97.97690".to_string()]
+    } else {
+        args.neutral_losses
+    };
+
+    let cfg = LucXorConfig {
+        fragment_method: match args.fragment_method {
+            FragMethodArg::Cid => FragmentMethod::Cid,
+            FragMethodArg::Hcd => FragmentMethod::Hcd,
+        },
+        fragment_mass_tolerance: args.fragment_mass_tolerance,
+        fragment_mass_unit_ppm: args.fragment_mass_unit == TolUnit::Ppm,
+        min_mz: args.min_mz,
+        target_modifications: parsed_targets,
+        neutral_losses: parsed_nl,
+        decoy_mass: args.decoy_mass,
+        max_charge_state: args.max_charge_state,
+        max_peptide_length: args.max_peptide_length,
+        max_num_perm: args.max_num_perm,
+        modeling_score_threshold: args.modeling_score_threshold,
+        scoring_threshold: args.scoring_threshold,
+        min_num_psms_model: args.min_num_psms_model,
+        seed: args.seed,
+        disable_split_by_charge: args.disable_split_by_charge,
+        ..Default::default()
+    };
+
+    if args.compute_all_scores {
+        let common = CommonArgs {
+            in_file: args.input_spectrum,
+            id_file: args.input_id,
+            out_file: args.output,
+            fragment_mass_tolerance: args.fragment_mass_tolerance,
+            fragment_mass_unit: args.fragment_mass_unit,
+            threads: args.threads,
+            add_decoys: decoys,
+            compute_all_scores: true,
+        };
+        return run_all_pipeline(&common, cfg);
+    }
+
+    let t0 = Instant::now();
+    let n_threads = configure_threads(args.threads);
+    log::debug!(target: "run", "LucXor with {n_threads} thread(s)");
+    let (store, dataset) = load_inputs(&args.input_spectrum, &args.input_id)?;
+
+    let t_run = Instant::now();
+    let (updated, stats) = run_lucxor_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &cfg,
+    )
+    .map_err(std::io::Error::other)?;
+    let score_secs = t_run.elapsed().as_secs_f64();
+
+    let out_dir = write_identifications(&args.output, &dataset, &updated)?;
+    log::info!(
+        target: "summary",
+        "LucXor complete: total={} phospho={} train={} flr_real={} flr_decoy={} relocated={} errors={} score_time={:.3}s total_time={:.3}s -> {}",
+        stats.total,
+        stats.phospho,
+        stats.training_psms,
+        stats.flr_real_count,
+        stats.flr_decoy_count,
+        stats.relocated,
+        stats.errors,
+        score_secs,
+        t0.elapsed().as_secs_f64(),
+        out_dir.display(),
+    );
+    Ok(())
+}
+
+pub(crate) fn run_all(args: AllArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if args.min_num_psms_model < 2 {
+        return Err(format!(
+            "--min-num-psms-model must be >= 2 (got {})",
+            args.min_num_psms_model
+        )
+        .into());
+    }
+    let lcfg = default_lucxor_for_all(
+        args.fragment_mass_tolerance,
+        args.fragment_mass_unit,
+        args.fragment_method,
+        args.add_decoys,
+        args.modeling_score_threshold,
+        args.min_num_psms_model,
+        args.seed,
+    );
+    let common = CommonArgs {
+        in_file: args.in_file,
+        id_file: args.id_file,
+        out_file: args.out_file,
+        fragment_mass_tolerance: args.fragment_mass_tolerance,
+        fragment_mass_unit: args.fragment_mass_unit,
+        threads: args.threads,
+        add_decoys: args.add_decoys,
+        compute_all_scores: true,
+    };
+    run_all_pipeline(&common, lcfg)
+}
+
+fn run_all_pipeline(
+    args: &CommonArgs,
+    lucxor_cfg: LucXorConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    validate_positive_finite("fragment-mass-tolerance", args.fragment_mass_tolerance)?;
+    detect_output_format(&args.out_file)?;
+    let t0 = Instant::now();
+    let n_threads = configure_threads(args.threads);
+    log::debug!(target: "run", "all-algorithms pipeline with {n_threads} thread(s)");
+    let (store, dataset) = load_inputs(&args.in_file, &args.id_file)?;
+    let is_ppm = args.fragment_mass_unit == TolUnit::Ppm;
+
+    let t_a = Instant::now();
+    let ascore_cfg = AScoreConfig {
+        fragment_mass_tolerance: args.fragment_mass_tolerance,
+        fragment_tolerance_ppm: is_ppm,
+        add_decoys: args.add_decoys,
+        ..Default::default()
+    };
+    let (ascore_psms, a_stats) = run_ascore_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &ascore_cfg,
+    );
+    log::info!(
+        target: "score",
+        "AScore: phospho={} relocated={} in {:.3} s",
+        a_stats.phospho,
+        a_stats.relocated,
+        t_a.elapsed().as_secs_f64()
+    );
+
+    let t_p = Instant::now();
+    let phosphors_cfg = PhosphoRSConfig {
+        fragment_tolerance: args.fragment_mass_tolerance,
+        fragment_method_ppm: is_ppm,
+        add_decoys: args.add_decoys,
+        ..Default::default()
+    };
+    let (phosphors_psms, p_stats) = run_phosphors_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &phosphors_cfg,
+    );
+    log::info!(
+        target: "score",
+        "PhosphoRS: phospho={} relocated={} in {:.3} s",
+        p_stats.phospho,
+        p_stats.relocated,
+        t_p.elapsed().as_secs_f64()
+    );
+
+    let t_l = Instant::now();
+    let (lucxor_psms, l_stats) = run_lucxor_batch(
+        &dataset.psms,
+        |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
+        &lucxor_cfg,
+    )
+    .map_err(std::io::Error::other)?;
+    log::info!(
+        target: "score",
+        "LucXor: phospho={} train={} flr=({}/{}) relocated={} in {:.3} s",
+        l_stats.phospho,
+        l_stats.training_psms,
+        l_stats.flr_real_count,
+        l_stats.flr_decoy_count,
+        l_stats.relocated,
+        t_l.elapsed().as_secs_f64()
+    );
+
+    let (merged, m_stats) =
+        merge_algorithm_results(&dataset.psms, &ascore_psms, &phosphors_psms, &lucxor_psms);
+    let out_dir = write_identifications(&args.out_file, &dataset, &merged)?;
+    log::info!(
+        target: "summary",
+        "All complete: merged={} relocated={} seq_mismatch={} total_time={:.3}s -> {}",
+        m_stats.merged,
+        m_stats.relocated,
+        m_stats.seq_mismatch,
+        t0.elapsed().as_secs_f64(),
+        out_dir.display(),
+    );
+    Ok(())
+}
+
+pub(crate) fn run_decoy_flr(args: DecoyFlrArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if args.q_value_threshold.is_nan() {
+        return Err("--q-value-threshold must not be NaN".into());
+    }
+    if !args.flr_threshold.is_finite() || args.flr_threshold <= 0.0 || args.flr_threshold > 1.0 {
+        return Err(format!(
+            "--flr-threshold must be in (0.0, 1.0] (got {})",
+            args.flr_threshold
+        )
+        .into());
+    }
+
+    let mut loaded: Vec<(LocalizationTool, Vec<PsmRecord>)> = Vec::new();
+    if let Some(p) = args.ascore {
+        loaded.push((LocalizationTool::Ascore, read_identifications(&p)?.psms));
+    }
+    if let Some(p) = args.phosphors {
+        loaded.push((LocalizationTool::Phosphors, read_identifications(&p)?.psms));
+    }
+    if let Some(p) = args.lucxor {
+        loaded.push((LocalizationTool::Lucxor, read_identifications(&p)?.psms));
+    }
+    if loaded.is_empty() {
+        return Err("provide at least one of --ascore / --phosphors / --lucxor".into());
+    }
+
+    let refs: Vec<(LocalizationTool, &[PsmRecord])> =
+        loaded.iter().map(|(t, v)| (*t, v.as_slice())).collect();
+    let q_thr = if args.q_value_threshold < 0.0 {
+        None
+    } else {
+        Some(args.q_value_threshold)
+    };
+    let results = compute_decoy_flr(&refs, q_thr, !args.no_collapse);
+    let isect = results.values().next().map_or(0, |r| r.n_in_intersection);
+
+    let mut report = String::new();
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        report,
+        "Shared PSM set (q-value < {q_thr:?}, ident-decoys removed): {isect} PSMs | Global FLR threshold: {:.0}%",
+        args.flr_threshold * 100.0
+    );
+    let _ = writeln!(
+        report,
+        "{:<10} {:>7} {:>10} {:>9} {:>9} {:>6} {:>10} {:>8} {:>7}",
+        "tool",
+        "in",
+        "after_fdr",
+        "in_isect",
+        "analyzed",
+        "Tc/Xc",
+        "sites@FLR",
+        "targets",
+        "decoys"
+    );
+    for (tool, res) in &results {
+        let (total, target, decoy) = sites_at_flr(&res.curve, args.flr_threshold);
+        let ratio = if res.x_c > 0 {
+            (res.t_c as f64) / (res.x_c as f64)
+        } else {
+            f64::NAN
+        };
+        let _ = writeln!(
+            report,
+            "{:<10} {:>7} {:>10} {:>9} {:>9} {:>6.2} {:>10} {:>8} {:>7}",
+            tool.as_str(),
+            res.n_psms_in,
+            res.n_after_ident_filter,
+            res.n_in_intersection,
+            res.n_analyzed_psms,
+            ratio,
+            total,
+            target,
+            decoy,
+        );
+        if let Some(ref prefix) = args.out_prefix {
+            let path = PathBuf::from(format!("{prefix}_{}_flr.csv", tool.as_str()));
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(&path, format_curve_csv(res))?;
+            log::info!(target: "output", "wrote FLR curve to {}", path.display());
+        }
+    }
+    log::info!(target: "summary", "{report}");
+    Ok(())
+}

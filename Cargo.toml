@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/onsite-core",
+    "crates/onsite-io",
+    "crates/onsite-cli",
+]
+exclude = [
+    "crates/onsite-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+authors = ["The onsite authors"]
+repository = "https://github.com/bigbio/onsite"
+description = "Fast pure-Rust PTM site localization (AScore, PhosphoRS, LucXor/LuciPHOr2, decoy-AA FLR)"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace.dependencies]
+onsite-core = { path = "crates/onsite-core" }
+onsite-io = { path = "crates/onsite-io" }
+log = "0.4"
+rayon = "1.10"
+thiserror = "2.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4.5", features = ["derive"] }
+quick-xml = "0.31"
+base64 = "0.22"
+flate2 = "1.1"
+arrow = { version = "53.4", default-features = false }
+parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd", "flate2", "lz4"] }
+regex = "1"

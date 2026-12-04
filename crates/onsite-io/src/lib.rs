@@ -1,0 +1,19 @@
+//! Pure-Rust mzML, idParquet, idXML, and mzIdentML I/O for `onsite`.
+
+pub mod id_io;
+pub mod idparquet;
+pub mod idxml;
+pub mod mzid;
+pub mod mzml;
+
+pub use id_io::{
+    detect_format, detect_output_format, read_identifications, write_identifications, IdDataset,
+    IdFormat, IdIoError,
+};
+pub use idparquet::{
+    read_idparquet, resolve_idparquet_path, write_idparquet_from_scratch, write_idparquet_updated,
+    IdParquetDataset,
+};
+pub use idxml::{read_idxml, write_idxml, IdXmlError};
+pub use mzid::{read_mzid, write_mzid, MzidError};
+pub use mzml::{extract_scan_number, SpectrumStore};
