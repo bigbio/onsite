@@ -53,6 +53,7 @@ fn make_psm(
         score_type: score_type.to_string(),
         higher_score_better: higher_better,
         hit_index: 0,
+        search_rank: None,
         peptide_identification_index: row as i32,
         psm_metavalues: vec![MetaValue::string("percolator_q_value", "0.001")],
         spectrum_metavalues: Vec::new(),
@@ -562,8 +563,18 @@ fn test_ascore_multithread_determinism() {
         .collect();
 
     let cfg = AScoreConfig::default();
-    let (out1, _) = run_ascore_batch(&psms, |_| Some(&spec), &cfg);
-    let (out2, _) = run_ascore_batch(&psms, |_| Some(&spec), &cfg);
+    let pool1 = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let pool4 = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let (out1, _) = pool1.install(|| run_ascore_batch(&psms, |_| Some(&spec), &cfg));
+    let (out2, _) = pool4.install(|| run_ascore_batch(&psms, |_| Some(&spec), &cfg));
+    assert_eq!(out1.len(), psms.len());
+    assert_eq!(out2.len(), psms.len());
     for (a, b) in out1.iter().zip(out2.iter()) {
         assert_eq!(a.peptidoform, b.peptidoform);
         assert_eq!(a.score.to_bits(), b.score.to_bits());

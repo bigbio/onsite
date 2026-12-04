@@ -6,7 +6,11 @@ use std::io::BufReader;
 use std::path::Path;
 
 use onsite_core::chemistry::{ModDb, PeptideSequence, PHOSPHO_MASS};
-use onsite_core::psm::{AdditionalScore, MetaValue, ProteinEvidence, ProteinRecord, PsmRecord};
+use onsite_core::psm::{
+    AdditionalScore, MetaValue, ModPosition, ModificationEntry, ProteinEvidence, ProteinRecord,
+    PsmRecord,
+};
+use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
@@ -31,6 +35,7 @@ struct ParsedMod {
 struct ParsedPeptide {
     sequence: String,
     peptidoform: String,
+    modifications: Vec<ModificationEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +66,7 @@ struct PendingSii {
 
 struct PendingSir {
     spectrum_id: String,
+    spectra_data_ref: String,
     spectrum_title: String,
     rt: f64,
     items: Vec<PendingSii>,
@@ -69,8 +75,11 @@ struct PendingSir {
 struct MzidReadState {
     reference_file_name: String,
     saw_root: bool,
+    saw_root_close: bool,
+    open_depth: usize,
+    spectra_data_locations: HashMap<String, String>,
     dbseq_to_acc: HashMap<String, String>,
-    acc_to_prot_idx: HashMap<String, usize>,
+    dbseq_to_prot_idx: HashMap<String, usize>,
     proteins: Vec<ProteinRecord>,
     peptides: HashMap<String, ParsedPeptide>,
     pevs: HashMap<String, ParsedPev>,
@@ -92,8 +101,11 @@ impl MzidReadState {
         Self {
             reference_file_name,
             saw_root: false,
+            saw_root_close: false,
+            open_depth: 0,
+            spectra_data_locations: HashMap::new(),
             dbseq_to_acc: HashMap::new(),
-            acc_to_prot_idx: HashMap::new(),
+            dbseq_to_prot_idx: HashMap::new(),
             proteins: Vec::new(),
             peptides: HashMap::new(),
             pevs: HashMap::new(),
@@ -108,6 +120,22 @@ impl MzidReadState {
             cur_sir: None,
             cur_sii: None,
             pid_idx: 0,
+        }
+    }
+
+    fn register_spectra_data(&mut self, e: &BytesStart<'_>) {
+        if let Some(id) = attr_str(e, b"id").filter(|s| !s.is_empty()) {
+            let loc = attr_str(e, b"location")
+                .or_else(|| attr_str(e, b"name"))
+                .unwrap_or_default();
+            if !loc.is_empty() && loc != "UNKNOWN" {
+                let file_name = Path::new(&loc)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(loc);
+                self.spectra_data_locations.insert(id, file_name);
+            }
         }
     }
 
@@ -161,7 +189,16 @@ impl MzidReadState {
     fn handle_user_param(&mut self, e: &BytesStart<'_>) {
         let name = attr_str(e, b"name").unwrap_or_default();
         let value = attr_str(e, b"value").unwrap_or_default();
-        let unit_or_type = attr_str(e, b"unitName").or_else(|| attr_str(e, b"type"));
+        let explicit_type = attr_str(e, b"type");
+        let legacy_type = attr_str(e, b"unitName").filter(|u| {
+            let lc = u.trim().to_ascii_lowercase();
+            lc.starts_with("xsd:")
+                || matches!(
+                    lc.as_str(),
+                    "double" | "float" | "int" | "integer" | "string"
+                )
+        });
+        let unit_or_type = explicit_type.or(legacy_type);
         if name.is_empty() {
             return;
         }
@@ -197,9 +234,11 @@ impl MzidReadState {
     }
 
     fn handle_start(&mut self, e: &BytesStart<'_>) {
+        self.open_depth += 1;
         match e.local_name().as_ref() {
-            b"MzIdentML" => self.saw_root = true,
-            b"DBSequence" => {
+            "MzIdentML" => self.saw_root = true,
+            "SpectraData" => self.register_spectra_data(e),
+            "DBSequence" => {
                 let id = attr_str(e, b"id").unwrap_or_default();
                 let accession = attr_str(e, b"accession").unwrap_or_default();
                 if !id.is_empty() && !accession.is_empty() {
@@ -218,61 +257,68 @@ impl MzidReadState {
                     },
                 ));
             }
-            b"Seq" if self.cur_dbseq.is_some() => self.in_dbseq_seq = true,
-            b"Peptide" => {
+            "Seq" if self.cur_dbseq.is_some() => self.in_dbseq_seq = true,
+            "Peptide" => {
                 self.cur_pep_id = attr_str(e, b"id");
                 self.cur_pep_seq.clear();
                 self.cur_pep_mods.clear();
             }
-            b"PeptideSequence" if self.cur_pep_id.is_some() => self.in_pep_seq = true,
-            b"Modification" if self.cur_pep_id.is_some() => {
+            "PeptideSequence" if self.cur_pep_id.is_some() => self.in_pep_seq = true,
+            "Modification" if self.cur_pep_id.is_some() => {
                 self.cur_mod = Some(parse_mod_attrs(e));
             }
-            b"PeptideEvidence" => {
+            "PeptideEvidence" => {
                 register_pev(
                     e,
                     &self.dbseq_to_acc,
                     &mut self.pevs,
-                    &self.acc_to_prot_idx,
+                    &self.dbseq_to_prot_idx,
                     &mut self.proteins,
                 );
             }
-            b"SpectrumIdentificationResult" => {
+            "SpectrumIdentificationResult" => {
                 self.cur_sir = Some(PendingSir {
                     spectrum_id: attr_str(e, b"spectrumID").unwrap_or_default(),
+                    spectra_data_ref: attr_str(e, b"spectraData_ref").unwrap_or_default(),
                     spectrum_title: String::new(),
                     rt: f64::NAN,
                     items: Vec::new(),
                 });
             }
-            b"SpectrumIdentificationItem" if self.cur_sir.is_some() => {
+            "SpectrumIdentificationItem" if self.cur_sir.is_some() => {
                 self.cur_sii = Some(parse_sii_attrs(e));
             }
-            b"PeptideEvidenceRef" => {
+            "PeptideEvidenceRef" => {
                 if let Some(sii) = self.cur_sii.as_mut() {
                     if let Some(r) = attr_str(e, b"peptideEvidence_ref") {
                         sii.pev_refs.push(r);
                     }
                 }
             }
-            b"cvParam" => self.handle_cv_param(e),
-            b"userParam" => self.handle_user_param(e),
+            "cvParam" => self.handle_cv_param(e),
+            "userParam" => self.handle_user_param(e),
             _ => {}
         }
     }
 
     fn handle_empty(&mut self, e: &BytesStart<'_>) {
         match e.local_name().as_ref() {
-            b"MzIdentML" => self.saw_root = true,
-            b"DBSequence" => {
+            "MzIdentML" => {
+                self.saw_root = true;
+                self.saw_root_close = true;
+            }
+            "SpectraData" => self.register_spectra_data(e),
+            "DBSequence" => {
                 let id = attr_str(e, b"id").unwrap_or_default();
                 let accession = attr_str(e, b"accession").unwrap_or_default();
                 if !id.is_empty() && !accession.is_empty() {
-                    self.dbseq_to_acc.insert(id, accession.clone());
+                    self.dbseq_to_acc.insert(id.clone(), accession.clone());
                 }
                 if !accession.is_empty() && accession != "UNKNOWN" {
                     let idx = self.proteins.len();
-                    self.acc_to_prot_idx.entry(accession.clone()).or_insert(idx);
+                    if !id.is_empty() {
+                        self.dbseq_to_prot_idx.insert(id, idx);
+                    }
                     self.proteins.push(ProteinRecord {
                         accession,
                         score: 0.0,
@@ -284,71 +330,79 @@ impl MzidReadState {
                     });
                 }
             }
-            b"Modification" if self.cur_pep_id.is_some() => {
+            "Modification" if self.cur_pep_id.is_some() => {
                 self.cur_pep_mods.push(parse_mod_attrs(e));
             }
-            b"PeptideEvidence" => {
+            "PeptideEvidence" => {
                 register_pev(
                     e,
                     &self.dbseq_to_acc,
                     &mut self.pevs,
-                    &self.acc_to_prot_idx,
+                    &self.dbseq_to_prot_idx,
                     &mut self.proteins,
                 );
             }
-            b"PeptideEvidenceRef" => {
+            "PeptideEvidenceRef" => {
                 if let Some(sii) = self.cur_sii.as_mut() {
                     if let Some(r) = attr_str(e, b"peptideEvidence_ref") {
                         sii.pev_refs.push(r);
                     }
                 }
             }
-            b"cvParam" => self.handle_cv_param(e),
-            b"userParam" => self.handle_user_param(e),
+            "cvParam" => self.handle_cv_param(e),
+            "userParam" => self.handle_user_param(e),
             _ => {}
         }
     }
 
-    fn handle_end(&mut self, name: &[u8]) {
+    fn handle_end(&mut self, name: &str) {
+        self.open_depth = self.open_depth.saturating_sub(1);
         match name {
-            b"Seq" => self.in_dbseq_seq = false,
-            b"DBSequence" => {
-                if let Some((_, prot)) = self.cur_dbseq.take() {
+            "MzIdentML" => {
+                if self.open_depth == 0 {
+                    self.saw_root_close = true;
+                }
+            }
+            "Seq" => self.in_dbseq_seq = false,
+            "DBSequence" => {
+                if let Some((dbseq_id, prot)) = self.cur_dbseq.take() {
                     if !prot.accession.is_empty() && prot.accession != "UNKNOWN" {
                         let idx = self.proteins.len();
-                        self.acc_to_prot_idx
-                            .entry(prot.accession.clone())
-                            .or_insert(idx);
+                        if !dbseq_id.is_empty() {
+                            self.dbseq_to_prot_idx.insert(dbseq_id, idx);
+                        }
                         self.proteins.push(prot);
                     }
                 }
             }
-            b"PeptideSequence" => self.in_pep_seq = false,
-            b"Modification" => {
+            "PeptideSequence" => self.in_pep_seq = false,
+            "Modification" => {
                 if let Some(m) = self.cur_mod.take() {
                     self.cur_pep_mods.push(m);
                 }
             }
-            b"Peptide" => {
+            "Peptide" => {
                 if let Some(pid) = self.cur_pep_id.take() {
-                    let pf = build_peptidoform(&self.cur_pep_seq, &self.cur_pep_mods);
+                    let (pf, mods) =
+                        build_peptidoform_and_mods(&self.cur_pep_seq, &self.cur_pep_mods);
                     self.peptides.insert(
                         pid,
                         ParsedPeptide {
                             sequence: self.cur_pep_seq.clone(),
                             peptidoform: pf,
+                            modifications: mods,
                         },
                     );
                 }
             }
-            b"SpectrumIdentificationItem" => {
+            "SpectrumIdentificationItem" => {
                 if let Some(sii) = self.cur_sii.take() {
                     if let Some(sir) = self.cur_sir.as_mut() {
                         sir.items.push(sii);
                     }
                 }
             }
-            b"SpectrumIdentificationResult" => {
+            "SpectrumIdentificationResult" => {
                 if let Some(sir) = self.cur_sir.take() {
                     self.finish_sir(sir);
                 }
@@ -358,6 +412,12 @@ impl MzidReadState {
     }
 
     fn finish_sir(&mut self, sir: PendingSir) {
+        let ref_file = self
+            .spectra_data_locations
+            .get(&sir.spectra_data_ref)
+            .cloned()
+            .unwrap_or_else(|| self.reference_file_name.clone());
+
         let mut spectrum_reference = sir.spectrum_id.clone();
         let mut scan = extract_scan_strict(&spectrum_reference);
         if scan < 0 && !sir.spectrum_title.is_empty() {
@@ -372,17 +432,27 @@ impl MzidReadState {
 
         let mut used_hit_indices: HashSet<i32> = HashSet::new();
         for (hit_pos, sii) in sir.items.into_iter().enumerate() {
-            let (sequence, peptidoform) = self
+            let (sequence, peptidoform, parsed_mods) = self
                 .peptides
                 .get(&sii.peptide_ref)
-                .map(|p| (p.sequence.clone(), p.peptidoform.clone()))
+                .map(|p| {
+                    (
+                        p.sequence.clone(),
+                        p.peptidoform.clone(),
+                        p.modifications.clone(),
+                    )
+                })
                 .unwrap_or_default();
 
             let parsed_seq = PeptideSequence::parse(&peptidoform).ok();
-            let modifications = parsed_seq
-                .as_ref()
-                .map(|s| s.to_idparquet_modifications(None))
-                .unwrap_or_default();
+            let modifications = if !parsed_mods.is_empty() {
+                parsed_mods
+            } else {
+                parsed_seq
+                    .as_ref()
+                    .map(|s| s.to_idparquet_modifications(None))
+                    .unwrap_or_default()
+            };
             let calculated_mz = if sii.calculated_mz.is_finite() {
                 sii.calculated_mz
             } else {
@@ -436,7 +506,7 @@ impl MzidReadState {
                 is_decoy,
                 calculated_mz,
                 observed_mz: sii.experimental_mz,
-                reference_file_name: self.reference_file_name.clone(),
+                reference_file_name: ref_file.clone(),
                 scan,
                 rt,
                 spectrum_reference: spectrum_reference.clone(),
@@ -444,6 +514,7 @@ impl MzidReadState {
                 score_type,
                 higher_score_better,
                 hit_index: hit_idx,
+                search_rank: (sii.rank > 0).then_some(sii.rank),
                 peptide_identification_index: self.pid_idx,
                 psm_metavalues: sii.metavalues,
                 spectrum_metavalues: Vec::new(),
@@ -500,6 +571,7 @@ fn apply_sii_cv_param(
                     | "MS:1002256"
                     | "MS:1001493"
                     | "MS:1001491"
+                    | "MS:1002056"
             ) {
             "double"
         } else {
@@ -605,6 +677,13 @@ fn resolve_sii_score(sii: &PendingSii, meta_by_name: &HashMap<&str, &str>) -> (S
     if let Some(ref hint_st) = sii.score_type_hint {
         if !hint_st.is_empty() {
             score_type = hint_st.clone();
+            if let Some(add) = sii
+                .additional_scores
+                .iter()
+                .find(|a| a.score_name.eq_ignore_ascii_case(hint_st))
+            {
+                score = add.score_value;
+            }
         }
     } else if score_type == "PSM-level search engine specific statistic" {
         if meta_by_name.contains_key("PhosphoScore") {
@@ -637,58 +716,107 @@ fn resolve_sii_score(sii: &PendingSii, meta_by_name: &HashMap<&str, &str>) -> (S
     (score_type, score, higher_score_better)
 }
 
-fn build_peptidoform(sequence: &str, mods: &[ParsedMod]) -> String {
+fn resolve_mod_tag_and_name(db: &ModDb, m: &ParsedMod, aa: Option<char>) -> (String, String) {
+    if let Some(ref acc) = m.unimod_acc {
+        let name = acc
+            .strip_prefix("UNIMOD:")
+            .and_then(|n| n.parse::<u32>().ok())
+            .and_then(|u| db.unimod_to_openms_name(u))
+            .map(str::to_string)
+            .or_else(|| m.mod_name.clone())
+            .unwrap_or_else(|| acc.clone());
+        return (acc.clone(), name);
+    }
+    if let Some(ref name) = m.mod_name {
+        if name.eq_ignore_ascii_case("PhosphoDecoy") {
+            return ("UNIMOD:99913".to_string(), "PhosphoDecoy".to_string());
+        }
+        if let Some(u) = db.openms_name_to_unimod(name) {
+            return (u.to_string(), name.clone());
+        }
+    }
+    if let Some(delta) = m.mass_delta {
+        if aa == Some('A') && (delta - PHOSPHO_MASS).abs() < 0.01 {
+            return ("UNIMOD:99913".to_string(), "PhosphoDecoy".to_string());
+        }
+        if let Some(entry) = db.lookup_by_mass_delta(delta, aa, 0.01) {
+            if let Some(u) = entry.unimod_num {
+                return (format!("UNIMOD:{u}"), entry.short_name.clone());
+            }
+            return (entry.short_name.clone(), entry.short_name.clone());
+        }
+        let s = format!("{delta:+.4}");
+        return (s.clone(), s);
+    }
+    let fallback = m.mod_name.clone().unwrap_or_else(|| "Unknown".to_string());
+    (fallback.clone(), fallback)
+}
+
+fn build_peptidoform_and_mods(
+    sequence: &str,
+    mods: &[ParsedMod],
+) -> (String, Vec<ModificationEntry>) {
     let db = ModDb::global();
     let seq_bytes = sequence.as_bytes();
     let len = seq_bytes.len();
 
-    let resolve_tag = |m: &ParsedMod, aa: Option<char>| -> String {
-        if let Some(ref acc) = m.unimod_acc {
-            return acc.clone();
-        }
-        if let Some(ref name) = m.mod_name {
-            if name.eq_ignore_ascii_case("PhosphoDecoy") {
-                return "UNIMOD:99913".to_string();
-            }
-            if let Some(u) = db.openms_name_to_unimod(name) {
-                return u.to_string();
-            }
-        }
-        if let Some(delta) = m.mass_delta {
-            if aa == Some('A') && (delta - PHOSPHO_MASS).abs() < 0.01 {
-                return "UNIMOD:99913".to_string();
-            }
-            if let Some(entry) = db.lookup_by_mass_delta(delta, aa, 0.01) {
-                if let Some(u) = entry.unimod_num {
-                    return format!("UNIMOD:{u}");
-                }
-                return entry.short_name.clone();
-            }
-            return format!("{delta:+.4}");
-        }
-        m.mod_name.clone().unwrap_or_else(|| "Unknown".to_string())
-    };
-
+    let mut unlocalized: Vec<String> = Vec::new();
     let mut nterm: Option<String> = None;
     let mut cterm: Option<String> = None;
     let mut per_res: HashMap<usize, Vec<String>> = HashMap::new();
 
+    let mut mod_order: Vec<String> = Vec::new();
+    let mut mod_names: HashMap<String, String> = HashMap::new();
+    let mut mod_positions: HashMap<String, Vec<ModPosition>> = HashMap::new();
+
+    let mut push_mod_entry = |acc: &str, name: &str, pos_label: String| {
+        if !mod_positions.contains_key(acc) {
+            mod_order.push(acc.to_string());
+            mod_names.insert(acc.to_string(), name.to_string());
+        }
+        mod_positions
+            .entry(acc.to_string())
+            .or_default()
+            .push(ModPosition {
+                position: pos_label,
+                scores: None,
+            });
+    };
+
     for m in mods {
-        let Some(loc) = m.location else {
-            continue;
-        };
-        if loc == 0 {
-            nterm = Some(resolve_tag(m, None));
-        } else if loc > len {
-            cterm = Some(resolve_tag(m, None));
-        } else {
-            let idx = loc - 1;
-            let aa = m.residue.or_else(|| Some(seq_bytes[idx] as char));
-            per_res.entry(idx).or_default().push(resolve_tag(m, aa));
+        match m.location {
+            None => {
+                let (tag, name) = resolve_mod_tag_and_name(db, m, m.residue);
+                unlocalized.push(tag.clone());
+                push_mod_entry(&tag, &name, "Unknown.0".to_string());
+            }
+            Some(0) => {
+                let (tag, name) = resolve_mod_tag_and_name(db, m, None);
+                nterm = Some(tag.clone());
+                push_mod_entry(&tag, &name, "N-term.0".to_string());
+            }
+            Some(loc) if loc > len => {
+                let (tag, name) = resolve_mod_tag_and_name(db, m, None);
+                cterm = Some(tag.clone());
+                push_mod_entry(&tag, &name, format!("C-term.{}", len + 1));
+            }
+            Some(loc) => {
+                let idx = loc - 1;
+                let aa = m.residue.or_else(|| Some(seq_bytes[idx] as char));
+                let (tag, name) = resolve_mod_tag_and_name(db, m, aa);
+                per_res.entry(idx).or_default().push(tag.clone());
+                let res_ch = seq_bytes[idx] as char;
+                push_mod_entry(&tag, &name, format!("{res_ch}.{loc}"));
+            }
         }
     }
 
     let mut out = String::with_capacity(len + mods.len() * 14);
+    for tag in &unlocalized {
+        out.push('[');
+        out.push_str(tag);
+        out.push_str("]?");
+    }
     if let Some(tag) = nterm {
         out.push('[');
         out.push_str(&tag);
@@ -709,14 +837,24 @@ fn build_peptidoform(sequence: &str, mods: &[ParsedMod]) -> String {
         out.push_str(&tag);
         out.push(']');
     }
-    out
+
+    let mod_entries: Vec<ModificationEntry> = mod_order
+        .into_iter()
+        .map(|acc| ModificationEntry {
+            name: mod_names.remove(&acc).unwrap_or_else(|| acc.clone()),
+            positions: mod_positions.remove(&acc).unwrap_or_default(),
+            accession: acc,
+        })
+        .collect();
+
+    (out, mod_entries)
 }
 
 fn register_pev(
     e: &BytesStart<'_>,
     dbseq_to_acc: &HashMap<String, String>,
     pevs: &mut HashMap<String, ParsedPev>,
-    acc_to_prot_idx: &HashMap<String, usize>,
+    dbseq_to_prot_idx: &HashMap<String, usize>,
     proteins: &mut [ProteinRecord],
 ) {
     let id = match attr_str(e, b"id") {
@@ -724,7 +862,10 @@ fn register_pev(
         _ => return,
     };
     let db_ref = attr_str(e, b"dBSequence_ref").unwrap_or_default();
-    let accession = dbseq_to_acc.get(&db_ref).cloned().unwrap_or(db_ref);
+    let accession = dbseq_to_acc
+        .get(&db_ref)
+        .cloned()
+        .unwrap_or_else(|| db_ref.clone());
     let pre = attr_str(e, b"pre").unwrap_or_default();
     let post = attr_str(e, b"post").unwrap_or_default();
     let aa_before = match pre.as_str() {
@@ -749,7 +890,7 @@ fn register_pev(
         .map(|s| parse_bool(&s, false))
         .unwrap_or(false);
     if is_decoy {
-        if let Some(&pidx) = acc_to_prot_idx.get(&accession) {
+        if let Some(&pidx) = dbseq_to_prot_idx.get(&db_ref) {
             proteins[pidx].is_decoy = true;
         }
     }
@@ -766,6 +907,17 @@ fn register_pev(
     );
 }
 
+fn append_seq_text(state: &mut MzidReadState, raw: &str) {
+    let trimmed = raw.trim();
+    if state.in_pep_seq {
+        state.cur_pep_seq.push_str(trimmed);
+    } else if state.in_dbseq_seq {
+        if let Some((_, ref mut prot)) = state.cur_dbseq.as_mut() {
+            prot.sequence.push_str(trimmed);
+        }
+    }
+}
+
 /// Read a PSI `mzIdentML` (1.1 / 1.2) file into `(psms, proteins)`.
 pub fn read_mzid<P: AsRef<Path>>(
     path: P,
@@ -778,7 +930,7 @@ pub fn read_mzid<P: AsRef<Path>>(
 
     let file = File::open(path_ref)?;
     let mut reader = Reader::from_reader(BufReader::new(file));
-    reader.trim_text(true);
+    reader.config_mut().trim_text(true);
 
     let mut buf = Vec::with_capacity(8 * 1024);
     let mut state = MzidReadState::new(reference_file_name);
@@ -789,16 +941,15 @@ pub fn read_mzid<P: AsRef<Path>>(
             Event::Start(ref e) => state.handle_start(e),
             Event::Empty(ref e) => state.handle_empty(e),
             Event::Text(e) => {
-                if state.in_pep_seq {
-                    if let Ok(t) = e.unescape() {
-                        state.cur_pep_seq.push_str(t.trim());
-                    }
-                } else if state.in_dbseq_seq {
-                    if let Some((_, ref mut prot)) = state.cur_dbseq.as_mut() {
-                        if let Ok(t) = e.unescape() {
-                            prot.sequence.push_str(t.trim());
-                        }
-                    }
+                if state.in_pep_seq || state.in_dbseq_seq {
+                    let raw = e.as_ref();
+                    let decoded = unescape(raw).unwrap_or(std::borrow::Cow::Borrowed(raw));
+                    append_seq_text(&mut state, &decoded);
+                }
+            }
+            Event::CData(e) => {
+                if state.in_pep_seq || state.in_dbseq_seq {
+                    append_seq_text(&mut state, e.as_ref());
                 }
             }
             Event::End(ref e) => state.handle_end(e.local_name().as_ref()),
@@ -812,7 +963,9 @@ pub fn read_mzid<P: AsRef<Path>>(
             "missing <MzIdentML> root element".to_string(),
         ));
     }
-    if state.cur_dbseq.is_some()
+    if !state.saw_root_close
+        || state.open_depth != 0
+        || state.cur_dbseq.is_some()
         || state.cur_pep_id.is_some()
         || state.cur_mod.is_some()
         || state.cur_sir.is_some()

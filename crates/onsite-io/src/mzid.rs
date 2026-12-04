@@ -30,8 +30,8 @@ pub enum MzidError {
 
 pub(crate) fn attr_str(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
-        if attr.key.as_ref() == name {
-            if let Ok(v) = attr.unescape_value() {
+        if attr.key.as_ref().as_bytes() == name {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
                 return Some(v.into_owned());
             }
         }
@@ -73,6 +73,7 @@ pub(crate) fn to_mzid_xsd_type(vtype: &str) -> &'static str {
 pub(crate) fn classify_score_cv(accession: &str) -> Option<(&'static str, bool, u8, bool)> {
     match accession {
         "MS:1001493" => Some(("Posterior Error Probability", false, 1, true)),
+        "MS:1002056" => Some(("MS-GF:PEP", false, 3, true)),
         "MS:1001491" => Some(("percolator:Q value", false, 2, false)),
         "MS:1002354" => Some(("PSM-level q-value", false, 2, false)),
         "MS:1002052" => Some(("SpecEValue", false, 2, false)),
@@ -94,6 +95,8 @@ pub(crate) fn score_type_to_cv(score_type: &str) -> (&'static str, &'static str)
     let lc = score_type.trim().to_ascii_lowercase();
     if lc.contains("posterior error probability") || lc == "percolator:pep" || lc == "pep" {
         ("MS:1001493", "percolator:PEP")
+    } else if lc == "ms-gf:pep" || lc == "msgf:pep" {
+        ("MS:1002056", "MS-GF:PEP")
     } else if lc.contains("percolator") && lc.contains("q") {
         ("MS:1001491", "percolator:Q value")
     } else if lc.contains("q-value") || lc.contains("q_value") || lc == "qvalue" {
@@ -102,12 +105,22 @@ pub(crate) fn score_type_to_cv(score_type: &str) -> (&'static str, &'static str)
         ("MS:1002052", "MS-GF:SpecEValue")
     } else if lc.contains("evalue") || lc.contains("e-value") {
         ("MS:1002053", "MS-GF:EValue")
+    } else if lc.contains("comet") && lc.contains("expect") {
+        ("MS:1002257", "Comet:expectation value")
     } else if lc.contains("xcorr") {
         ("MS:1002252", "Comet:xcorr")
+    } else if lc.contains("mascot") && lc.contains("expect") {
+        ("MS:1001172", "Mascot:expectation value")
     } else if lc.contains("mascot") {
         ("MS:1001171", "Mascot:score")
+    } else if lc.contains("tandem") && lc.contains("expect") {
+        ("MS:1001330", "X!Tandem:expect")
     } else if lc.contains("hyperscore") {
         ("MS:1001331", "X!Tandem:hyperscore")
+    } else if lc.contains("rawscore") {
+        ("MS:1002049", "MS-GF:RawScore")
+    } else if lc.contains("percolator") && lc.contains("score") {
+        ("MS:1001492", "percolator:score")
     } else {
         ("MS:1001143", "PSM-level search engine specific statistic")
     }

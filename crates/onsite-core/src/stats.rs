@@ -153,7 +153,11 @@ pub fn combinations_bounded(
     k: usize,
     max_permutations: usize,
 ) -> Option<Vec<Vec<usize>>> {
-    if k == 0 || k > items.len() {
+    if k == 0 {
+        return Some(vec![Vec::new()]);
+    }
+    let n = items.len();
+    if k > n {
         return Some(Vec::new());
     }
     const UNBOUNDED_SAFETY_CAP: usize = 1_000_000;
@@ -162,44 +166,33 @@ pub fn combinations_bounded(
     } else {
         UNBOUNDED_SAFETY_CAP
     };
-    let est = binomial_coeff_u64(items.len(), k);
+    let est = binomial_coeff_u64(n, k);
     if est > effective_limit as u64 {
         return None;
     }
     let cap = (est as usize).min(65_536);
     let mut out = Vec::with_capacity(cap);
-    let mut cur = Vec::with_capacity(k);
+    let mut indices: Vec<usize> = (0..k).collect();
 
-    fn dfs(
-        items: &[usize],
-        start: usize,
-        k: usize,
-        cur: &mut Vec<usize>,
-        out: &mut Vec<Vec<usize>>,
-        max_perm: usize,
-    ) -> bool {
-        if cur.len() == k {
-            out.push(cur.clone());
-            return out.len() <= max_perm;
+    loop {
+        out.push(indices.iter().map(|&i| items[i]).collect());
+        if out.len() > effective_limit {
+            return None;
         }
-        let needed = k - cur.len();
-        if items.len() - start < needed {
-            return true;
-        }
-        for i in start..=items.len() - needed {
-            cur.push(items[i]);
-            if !dfs(items, i + 1, k, cur, out, max_perm) {
-                return false;
+        let mut pos = k;
+        while pos > 0 {
+            pos -= 1;
+            if indices[pos] != pos + n - k {
+                indices[pos] += 1;
+                for j in (pos + 1)..k {
+                    indices[j] = indices[j - 1] + 1;
+                }
+                break;
             }
-            cur.pop();
+            if pos == 0 {
+                return Some(out);
+            }
         }
-        true
-    }
-
-    if dfs(items, 0, k, &mut cur, &mut out, effective_limit) {
-        Some(out)
-    } else {
-        None
     }
 }
 

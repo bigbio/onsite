@@ -69,6 +69,7 @@ fn make_psm(row_index: usize, pf: &str, charge: i32) -> PsmRecord {
         score_type: "Posterior Error Probability".to_string(),
         higher_score_better: false,
         hit_index: 0,
+        search_rank: None,
         peptide_identification_index: row_index as i32,
         psm_metavalues: vec![MetaValue::string("percolator_q_value", "0.001")],
         spectrum_metavalues: Vec::new(),
@@ -152,11 +153,35 @@ fn test_flr_calculator_monotonic_decreasing() {
 
 #[test]
 fn test_merge_and_decoy_flr_end_to_end() {
-    let spec = make_synthetic_spectrum("ASPEPTIDES[UNIMOD:21]K", 2);
-    let psm = make_psm(0, "AS[UNIMOD:21]PEPTIDESK", 2);
-    let psms = vec![psm];
+    use onsite_core::lucxor::config::LucXorConfig;
+    use onsite_core::lucxor::run_lucxor_batch;
+
+    let mut spec1 = make_synthetic_spectrum("ASPEPTIDES[UNIMOD:21]K", 2);
+    spec1.peaks.push(Peak {
+        mz: 155.0,
+        intensity: 15.0,
+    });
+    spec1.peaks.push(Peak {
+        mz: 175.0,
+        intensity: 20.0,
+    });
+    let mut spec2 = make_synthetic_spectrum("ESKS[UNIMOD:21]PRPTAEK", 2);
+    spec2.peaks.push(Peak {
+        mz: 165.0,
+        intensity: 18.0,
+    });
+    spec2.peaks.push(Peak {
+        mz: 185.0,
+        intensity: 22.0,
+    });
+    let psm1 = make_psm(0, "AS[UNIMOD:21]PEPTIDESK", 2);
+    let mut psm2 = make_psm(1, "ES[UNIMOD:21]KSPRPTAEK", 2);
+    psm2.scan = 2;
+    psm2.spectrum_reference = "scan=2".to_string();
+    let psms = vec![psm1, psm2];
     let mut map = HashMap::new();
-    map.insert(1i32, spec);
+    map.insert(1i32, spec1);
+    map.insert(2i32, spec2);
 
     let (a_out, _) = run_ascore_batch(
         &psms,
@@ -174,13 +199,32 @@ fn test_merge_and_decoy_flr_end_to_end() {
             ..Default::default()
         },
     );
+    let (l_out, l_stats) = run_lucxor_batch(
+        &psms,
+        |p| map.get(&p.scan),
+        &LucXorConfig {
+            min_num_psms_model: 2,
+            modeling_score_threshold: Some(0.0),
+            ..Default::default()
+        },
+    )
+    .expect("lucxor batch should train and score");
+    assert_eq!(l_stats.training_psms, 2);
 
-    let (merged, m_stats) = merge_algorithm_results(&psms, &a_out, &p_out, &a_out);
-    assert_eq!(m_stats.merged, 1);
+    let (merged, m_stats) = merge_algorithm_results(&psms, &a_out, &p_out, &l_out);
+    assert_eq!(m_stats.merged, 2);
     assert_eq!(merged[0].score_type, "onsite_combined_score");
     assert!(merged[0].get_meta("AScore_sequence").is_some());
     assert!(merged[0].get_meta("PhosphoRS_sequence").is_some());
     assert!(merged[0].get_meta("Luciphor_sequence").is_some());
+    assert_eq!(
+        merged[0].get_meta("Luciphor_site_scores"),
+        l_out[0].get_meta("Luciphor_site_scores")
+    );
+    assert_eq!(
+        merged[0].get_meta("Luciphor_global_flr"),
+        l_out[0].get_meta("Luciphor_global_flr")
+    );
 
     let flr = compute_decoy_flr(
         &[
@@ -191,5 +235,5 @@ fn test_merge_and_decoy_flr_end_to_end() {
         true,
     );
     let (tot_a, tgt_a, dec_a) = sites_at_flr(&flr[&LocalizationTool::Ascore].curve, 0.05);
-    assert_eq!((tot_a, tgt_a, dec_a), (1, 1, 0));
+    assert_eq!((tot_a, tgt_a, dec_a), (2, 2, 0));
 }

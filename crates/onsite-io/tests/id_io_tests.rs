@@ -41,6 +41,7 @@ fn sample_dataset() -> IdDataset {
             score_type: "Posterior Error Probability".to_string(),
             higher_score_better: false,
             hit_index: 0,
+            search_rank: None,
             peptide_identification_index: 0,
             psm_metavalues: vec![
                 MetaValue::double("AScore_pep_score", 115.632),
@@ -90,6 +91,7 @@ fn sample_dataset() -> IdDataset {
             score_type: "Posterior Error Probability".to_string(),
             higher_score_better: false,
             hit_index: 0,
+            search_rank: None,
             peptide_identification_index: 1,
             psm_metavalues: vec![MetaValue::double("AScore_pep_score", 10.96)],
             spectrum_metavalues: Vec::new(),
@@ -121,6 +123,7 @@ fn sample_dataset() -> IdDataset {
             score_type: "Posterior Error Probability".to_string(),
             higher_score_better: false,
             hit_index: 0,
+            search_rank: None,
             peptide_identification_index: 2,
             psm_metavalues: vec![
                 MetaValue {
@@ -179,17 +182,41 @@ fn sample_dataset() -> IdDataset {
 
 #[test]
 fn test_format_detection() {
-    assert_eq!(detect_format("foo.idparquet").unwrap(), IdFormat::IdParquet);
-    assert_eq!(detect_format("foo.idXML").unwrap(), IdFormat::IdXml);
-    assert_eq!(detect_format("foo.idxml").unwrap(), IdFormat::IdXml);
-    assert_eq!(detect_format("foo.mzid").unwrap(), IdFormat::MzIdentMl);
-    assert_eq!(detect_format("foo.mzIdentML").unwrap(), IdFormat::MzIdentMl);
-    assert!(detect_format("foo.txt").is_err());
+    let dir = temp_dir("format_detection");
     assert_eq!(
-        detect_output_format("results_dir").unwrap(),
+        detect_format(dir.join("foo.idparquet")).unwrap(),
         IdFormat::IdParquet
     );
-    assert!(detect_output_format("results.csv").is_err());
+    assert_eq!(
+        detect_format(dir.join("foo.idXML")).unwrap(),
+        IdFormat::IdXml
+    );
+    assert_eq!(
+        detect_format(dir.join("foo.idxml")).unwrap(),
+        IdFormat::IdXml
+    );
+    assert_eq!(
+        detect_format(dir.join("foo.mzid")).unwrap(),
+        IdFormat::MzIdentMl
+    );
+    assert_eq!(
+        detect_format(dir.join("foo.mzIdentML")).unwrap(),
+        IdFormat::MzIdentMl
+    );
+    assert!(detect_format(dir.join("foo.txt")).is_err());
+    assert_eq!(
+        detect_output_format(dir.join("results_dir")).unwrap(),
+        IdFormat::IdParquet
+    );
+    assert!(detect_output_format(dir.join("results.csv")).is_err());
+
+    // Unsupported output extensions must stay rejected even when a sibling .idparquet exists.
+    let sibling = dir.join("results.csv.idparquet");
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(sibling.join("psms.parquet"), b"").unwrap();
+    assert!(detect_output_format(dir.join("results.csv")).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

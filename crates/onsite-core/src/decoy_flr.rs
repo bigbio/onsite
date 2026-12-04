@@ -146,6 +146,9 @@ pub struct ToolFlrResult {
 
 #[derive(Debug, Clone)]
 struct ExtractedPsm {
+    run_id: String,
+    ref_file: String,
+    pid_idx: i32,
     spectrum_ref: String,
     unmod_seq: String,
     /// `(1-based pos, residue_byte, mod_name)`
@@ -153,6 +156,20 @@ struct ExtractedPsm {
     site_scores: HashMap<usize, f64>,
     is_ident_decoy: bool,
     q_value: Option<f64>,
+}
+
+type PsmIdentityKey = (String, String, i32, String, String);
+
+impl ExtractedPsm {
+    fn shared_key(&self) -> PsmIdentityKey {
+        (
+            self.run_id.clone(),
+            self.ref_file.clone(),
+            self.pid_idx,
+            self.spectrum_ref.clone(),
+            self.unmod_seq.clone(),
+        )
+    }
 }
 
 fn candidate_counts(unmod: &str) -> (usize, usize) {
@@ -196,6 +213,9 @@ fn extract_tool_psms(psms: &[PsmRecord], tool: LocalizationTool) -> Vec<Extracte
             .and_then(|v| v.parse::<f64>().ok());
 
         out.push(ExtractedPsm {
+            run_id: p.run_identifier.clone(),
+            ref_file: p.reference_file_name.clone(),
+            pid_idx: p.peptide_identification_index,
             spectrum_ref: p.spectrum_reference.clone(),
             unmod_seq: unmod,
             sites,
@@ -226,12 +246,12 @@ pub fn compute_decoy_flr(
             }
     };
 
-    let mut keep_refs: Option<HashSet<(String, String)>> = None;
+    let mut keep_refs: Option<HashSet<PsmIdentityKey>> = None;
     for (_, recs) in &extracted {
-        let refs: HashSet<(String, String)> = recs
+        let refs: HashSet<PsmIdentityKey> = recs
             .iter()
             .filter(|r| passes_ident(r))
-            .map(|r| (r.spectrum_ref.clone(), r.unmod_seq.clone()))
+            .map(ExtractedPsm::shared_key)
             .collect();
         keep_refs = Some(match keep_refs {
             None => refs,
@@ -248,7 +268,7 @@ pub fn compute_decoy_flr(
 
         let in_isect: Vec<&ExtractedPsm> = after_ident
             .into_iter()
-            .filter(|r| keep_refs.contains(&(r.spectrum_ref.clone(), r.unmod_seq.clone())))
+            .filter(|r| keep_refs.contains(&r.shared_key()))
             .collect();
         let n_in_intersection = in_isect.len();
 

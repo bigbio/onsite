@@ -16,6 +16,7 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use onsite_core::chemistry::PeptideSequence;
 use onsite_core::psm::{MetaValue, ProteinEvidence, ProteinRecord, PsmRecord};
+use onsite_io::mzml::MzmlError;
 use onsite_io::{
     read_identifications, read_idparquet, write_identifications, IdDataset, IdFormat, SpectrumStore,
 };
@@ -51,6 +52,7 @@ fn test_inplace_idparquet_update_does_not_truncate_companions() {
         score_type: "PEP".to_string(),
         higher_score_better: false,
         hit_index: 0,
+        search_rank: None,
         peptide_identification_index: 0,
         psm_metavalues: Vec::new(),
         spectrum_metavalues: Vec::new(),
@@ -362,6 +364,39 @@ fn test_idxml_multi_run_ph_scoping_and_truncated_xml_errors() {
     .unwrap();
     assert!(read_identifications(&trunc_mzid).is_err());
 
+    // Truncated between complete tags (missing closing </IdentificationRun></IdXML>) must fail!
+    let trunc_idxml = dir.join("trunc_between_tags.idXML");
+    fs::write(
+        &trunc_idxml,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<IdXML version="1.5">
+  <IdentificationRun date="2026-01-01T00:00:00" search_engine="" search_engine_version="" search_parameters_ref="SP_0">
+    <PeptideIdentification score_type="PEP" higher_score_better="false" MZ="500.0" RT="10.0" spectrum_reference="scan=1">
+      <PeptideHit score="0.01" sequence="ESKS(Phospho)SPR" charge="2"/>
+    </PeptideIdentification>"#,
+    )
+    .unwrap();
+    assert!(
+        read_identifications(&trunc_idxml).is_err(),
+        "idXML cut between complete tags must fail"
+    );
+
+    // Truncated mzIdentML between complete tags must also fail!
+    let trunc_mzid_tags = dir.join("trunc_between_tags.mzid");
+    fs::write(
+        &trunc_mzid_tags,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<MzIdentML xmlns="http://psidev.info/psi/pi/mzIdentML/1.1" version="1.1.0" id="T1">
+  <SequenceCollection>
+    <DBSequence id="DB1" accession="SP_TARGET"/>
+  </SequenceCollection>"#,
+    )
+    .unwrap();
+    assert!(
+        read_identifications(&trunc_mzid_tags).is_err(),
+        "mzIdentML cut between complete tags must fail"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -431,33 +466,93 @@ fn test_mzml_param_groups_wrapped_base64_numpress_and_zip_bomb() {
     assert_eq!(s.peaks.len(), 3);
     assert!((s.peaks[1].mz - 350.5).abs() < 1e-12);
 
-    // 2. MS-Numpress must return Err(UnsupportedEncoding), NOT silent garbage!
-    let numpress_path = dir.join("numpress.mzML");
-    let np_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    // 2. MS-Numpress must return Err(MzmlError::UnsupportedEncoding(_)), with both arrays present,
+    //    and an equivalent supported-encoding fixture must load cleanly.
+    let valid_two_array_path = dir.join("supported_two_array.mzML");
+    let supported_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <mzML>
   <run><spectrumList count="1">
-    <spectrum index="0" id="scan=1" defaultArrayLength="2">
+    <spectrum index="0" id="scan=1" defaultArrayLength="3">
       <cvParam accession="MS:1000511" name="ms level" value="2"/>
-      <binaryDataArrayList count="1">
+      <binaryDataArrayList count="3">
         <binaryDataArray>
-          <cvParam accession="MS:1002312" name="MS-Numpress linear prediction compression"/>
+          <cvParam accession="MS:1000523" name="64-bit float"/>
+          <cvParam accession="MS:1000574" name="zlib compression"/>
           <cvParam accession="MS:1000514" name="m/z array"/>
-          <binary>AAAAAAAA</binary>
+          <binary>{mz_b64}</binary>
+        </binaryDataArray>
+        <binaryDataArray>
+          <cvParam accession="MS:1000523" name="64-bit float"/>
+          <cvParam accession="MS:1000574" name="zlib compression"/>
+          <cvParam accession="MS:1000515" name="intensity array"/>
+          <binary>{int_b64}</binary>
+        </binaryDataArray>
+        <binaryDataArray>
+          <cvParam accession="MS:1000519" name="32-bit integer"/>
+          <cvParam accession="MS:1000516" name="charge array"/>
+          <binary>AQAAAAIAAAADAAAA</binary>
         </binaryDataArray>
       </binaryDataArrayList>
     </spectrum>
   </spectrumList></run>
-</mzML>"#;
+</mzML>"#
+    );
+    fs::write(&valid_two_array_path, &supported_xml).unwrap();
+    let valid_store = SpectrumStore::from_mzml(&valid_two_array_path, Some(2)).unwrap();
+    assert_eq!(valid_store.find_by_scan(1).unwrap().peaks.len(), 3);
+
+    let numpress_path = dir.join("numpress.mzML");
+    let np_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<mzML>
+  <run><spectrumList count="1">
+    <spectrum index="0" id="scan=1" defaultArrayLength="3">
+      <cvParam accession="MS:1000511" name="ms level" value="2"/>
+      <binaryDataArrayList count="2">
+        <binaryDataArray>
+          <cvParam accession="MS:1002312" name="MS-Numpress linear prediction compression"/>
+          <cvParam accession="MS:1000514" name="m/z array"/>
+          <binary>{mz_b64}</binary>
+        </binaryDataArray>
+        <binaryDataArray>
+          <cvParam accession="MS:1000523" name="64-bit float"/>
+          <cvParam accession="MS:1000574" name="zlib compression"/>
+          <cvParam accession="MS:1000515" name="intensity array"/>
+          <binary>{int_b64}</binary>
+        </binaryDataArray>
+      </binaryDataArrayList>
+    </spectrum>
+  </spectrumList></run>
+</mzML>"#
+    );
     fs::write(&numpress_path, np_xml).unwrap();
+    let err = SpectrumStore::from_mzml(&numpress_path, Some(2)).unwrap_err();
     assert!(
-        SpectrumStore::from_mzml(&numpress_path, Some(2)).is_err(),
-        "MS-Numpress must fail cleanly with UnsupportedEncoding"
+        matches!(err, MzmlError::UnsupportedEncoding(_)),
+        "MS-Numpress must fail cleanly with UnsupportedEncoding, got {err:?}"
     );
 
-    // 3. Truncated / non-XML mzML must fail cleanly
+    // 3. Truncated / non-XML mzML (including cut between complete <spectrum> tags) must fail cleanly
     let bad_mzml = dir.join("bad.mzML");
     fs::write(&bad_mzml, "hello world").unwrap();
     assert!(SpectrumStore::from_mzml(&bad_mzml, Some(2)).is_err());
+
+    let trunc_mzml = dir.join("trunc_between_tags.mzML");
+    fs::write(
+        &trunc_mzml,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<mzML>
+  <run><spectrumList count="1">
+    <spectrum index="0" id="scan=1" defaultArrayLength="0">
+      <cvParam accession="MS:1000511" name="ms level" value="2"/>
+    </spectrum>"#,
+    )
+    .unwrap();
+    assert!(
+        SpectrumStore::from_mzml(&trunc_mzml, Some(2)).is_err(),
+        "mzML cut between complete tags must fail"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

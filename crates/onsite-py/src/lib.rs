@@ -117,21 +117,21 @@ fn validate_positive_tol(name: &str, tol: f64) -> PyResult<()> {
     Ok(())
 }
 
-fn validate_peaks(mz: &[f64], intensity: &[f64]) -> PyResult<Vec<Peak>> {
+fn validate_peaks(mz: &[f64], intensity: &[f64]) -> Result<Vec<Peak>, BindErr> {
     if mz.len() != intensity.len() {
-        return Err(PyValueError::new_err(
-            "mz and intensity arrays must have the same length",
+        return Err(BindErr::Value(
+            "mz and intensity arrays must have the same length".to_string(),
         ));
     }
     let mut peaks = Vec::with_capacity(mz.len());
     for (&m, &i) in mz.iter().zip(intensity.iter()) {
         if !m.is_finite() || m < 0.0 || m > MAX_VALID_MZ {
-            return Err(PyValueError::new_err(format!(
+            return Err(BindErr::Value(format!(
                 "invalid m/z peak value {m}; expected finite value in [0, {MAX_VALID_MZ}]"
             )));
         }
         if !i.is_finite() || i < 0.0 {
-            return Err(PyValueError::new_err(format!(
+            return Err(BindErr::Value(format!(
                 "invalid intensity peak value {i}; expected finite value >= 0"
             )));
         }
@@ -160,16 +160,13 @@ fn resolve_threads(threads: usize) -> PyResult<usize> {
     }
 }
 
-/// Run a closure on a scoped Rayon pool (or directly when `threads == 1` to avoid pool overhead).
+/// Run a closure on a scoped Rayon pool sized to `threads` (including a 1-worker pool for `threads == 1`).
 fn with_thread_pool<R: Send>(
     threads: usize,
     f: impl FnOnce() -> Result<R, BindErr> + Send,
 ) -> Result<R, BindErr> {
-    if threads <= 1 {
-        return f();
-    }
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
+        .num_threads(threads.max(1))
         .build()
         .map_err(|e| BindErr::Runtime(format!("failed to create thread pool: {e}")))?;
     pool.install(f)
@@ -411,9 +408,7 @@ fn run_lucxor(
     if add_decoys && !targets.iter().any(|m| m.contains("PhosphoDecoy")) {
         targets.push("PhosphoDecoy (A)".to_string());
     }
-    let losses = neutral_losses
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec!["sty -H3PO4 -97.97690".to_string()]);
+    let losses = neutral_losses.unwrap_or_else(|| vec!["sty -H3PO4 -97.97690".to_string()]);
 
     let cfg = LucXorConfig {
         fragment_method: method,
@@ -737,28 +732,30 @@ fn score_ascore(
             "charge must be in 1..={MAX_CHARGE} (got {charge})"
         )));
     }
-    let peaks = validate_peaks(&mz, &intensity)?;
     let seq =
         PeptideSequence::parse(peptidoform).map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    let res = py.detach(|| {
-        let spec = Spectrum {
-            native_id: String::new(),
-            scan: None,
-            ms_level: 2,
-            rt: 0.0,
-            precursor_mz: seq.precursor_mz(charge).ok(),
-            precursor_charge: Some(charge),
-            peaks,
-        };
-        let scorer = AScore::new(AScoreConfig {
-            fragment_mass_tolerance,
-            fragment_tolerance_ppm,
-            add_decoys,
-            ..Default::default()
-        });
-        scorer.compute(&seq, &spec)
-    });
+    let res = py
+        .detach(|| -> Result<_, BindErr> {
+            let peaks = validate_peaks(&mz, &intensity)?;
+            let spec = Spectrum {
+                native_id: String::new(),
+                scan: None,
+                ms_level: 2,
+                rt: 0.0,
+                precursor_mz: seq.precursor_mz(charge).ok(),
+                precursor_charge: Some(charge),
+                peaks,
+            };
+            let scorer = AScore::new(AScoreConfig {
+                fragment_mass_tolerance,
+                fragment_tolerance_ppm,
+                add_decoys,
+                ..Default::default()
+            });
+            Ok(scorer.compute(&seq, &spec))
+        })
+        .map_err(PyErr::from)?;
 
     let dict = PyDict::new(py);
     dict.set_item(
@@ -813,28 +810,30 @@ fn score_phosphors(
             "charge must be in 1..={MAX_CHARGE} (got {charge})"
         )));
     }
-    let peaks = validate_peaks(&mz, &intensity)?;
     let seq =
         PeptideSequence::parse(peptidoform).map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    let opt = py.detach(|| {
-        let spec = Spectrum {
-            native_id: String::new(),
-            scan: None,
-            ms_level: 2,
-            rt: 0.0,
-            precursor_mz: seq.precursor_mz(charge).ok(),
-            precursor_charge: Some(charge),
-            peaks,
-        };
-        let cfg = PhosphoRSConfig {
-            fragment_tolerance,
-            fragment_method_ppm,
-            add_decoys,
-            ..Default::default()
-        };
-        compute_phosphors(&seq, &spec, &cfg)
-    });
+    let opt = py
+        .detach(|| -> Result<_, BindErr> {
+            let peaks = validate_peaks(&mz, &intensity)?;
+            let spec = Spectrum {
+                native_id: String::new(),
+                scan: None,
+                ms_level: 2,
+                rt: 0.0,
+                precursor_mz: seq.precursor_mz(charge).ok(),
+                precursor_charge: Some(charge),
+                peaks,
+            };
+            let cfg = PhosphoRSConfig {
+                fragment_tolerance,
+                fragment_method_ppm,
+                add_decoys,
+                ..Default::default()
+            };
+            Ok(compute_phosphors(&seq, &spec, &cfg))
+        })
+        .map_err(PyErr::from)?;
 
     let dict = PyDict::new(py);
     match opt {

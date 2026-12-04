@@ -101,14 +101,14 @@ fn parse_cv_param(e: &BytesStart<'_>) -> CvParamEntry {
     let mut unit_name = String::new();
 
     for attr in e.attributes().flatten() {
-        let Ok(v) = attr.unescape_value() else {
+        let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0) else {
             continue;
         };
         match attr.key.as_ref() {
-            b"accession" => accession = v.into_owned(),
-            b"value" => value = v.into_owned(),
-            b"unitAccession" => unit_acc = v.into_owned(),
-            b"unitName" => unit_name = v.into_owned(),
+            "accession" => accession = v.into_owned(),
+            "value" => value = v.into_owned(),
+            "unitAccession" => unit_acc = v.into_owned(),
+            "unitName" => unit_name = v.into_owned(),
             _ => {}
         }
     }
@@ -122,8 +122,8 @@ fn parse_cv_param(e: &BytesStart<'_>) -> CvParamEntry {
 
 fn attr_unescaped(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
-        if attr.key.as_ref() == name {
-            if let Ok(v) = attr.unescape_value() {
+        if attr.key.as_ref().as_bytes() == name {
+            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
                 return Some(v.into_owned());
             }
         }
@@ -322,13 +322,15 @@ fn read_raw_mzml_spectra(
 ) -> Result<Vec<RawSpectrum>, MzmlError> {
     let file = File::open(path)?;
     let mut reader = Reader::from_reader(BufReader::with_capacity(256 * 1024, file));
-    reader.trim_text(true);
+    reader.config_mut().trim_text(true);
 
     let mut buf = Vec::with_capacity(64 * 1024);
     let mut raw_spectra: Vec<RawSpectrum> = Vec::with_capacity(8192);
     let mut param_groups: HashMap<String, Vec<CvParamEntry>> = HashMap::new();
 
     let mut saw_root = false;
+    let mut saw_root_close = false;
+    let mut open_depth: usize = 0;
     let mut cur_param_group: Option<(String, Vec<CvParamEntry>)> = None;
     let mut in_spectrum = false;
     let mut in_binary_array = false;
@@ -339,61 +341,67 @@ fn read_raw_mzml_spectra(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
-                b"mzML" | b"indexedmzML" => saw_root = true,
-                b"referenceableParamGroup" => {
-                    if let Some(id) = attr_unescaped(e, b"id") {
-                        cur_param_group = Some((id, Vec::new()));
+            Ok(Event::Start(ref e)) => {
+                open_depth += 1;
+                match e.local_name().as_ref() {
+                    "mzML" | "indexedmzML" => saw_root = true,
+                    "referenceableParamGroup" => {
+                        if let Some(id) = attr_unescaped(e, b"id") {
+                            cur_param_group = Some((id, Vec::new()));
+                        }
                     }
+                    "spectrum" => {
+                        in_spectrum = true;
+                        let native_id = attr_unescaped(e, b"id").unwrap_or_default();
+                        cur_spec = Some(RawSpectrum {
+                            native_id,
+                            ms_level: 0,
+                            rt_seconds: 0.0,
+                            precursor_mz: None,
+                            precursor_charge: None,
+                            mz_array: None,
+                            int_array: None,
+                            unsupported_encoding: None,
+                        });
+                    }
+                    "selectedIon" if in_spectrum => in_selected_ion = true,
+                    "binaryDataArray" if in_spectrum => {
+                        in_binary_array = true;
+                        cur_bin = Some(RawBinaryArray {
+                            kind: ArrayKind::Unknown,
+                            precision: FloatPrecision::F64,
+                            compression: Compression::None,
+                            unsupported_encoding: None,
+                            b64: String::new(),
+                        });
+                    }
+                    "binary" if in_binary_array => in_binary = true,
+                    "cvParam" => handle_cv_param_element(
+                        e,
+                        &mut cur_param_group,
+                        in_spectrum,
+                        cur_spec.as_mut(),
+                        cur_bin.as_mut(),
+                        in_binary_array,
+                        in_selected_ion,
+                    ),
+                    "referenceableParamGroupRef" if in_spectrum => handle_param_group_ref(
+                        e,
+                        &param_groups,
+                        cur_spec.as_mut(),
+                        cur_bin.as_mut(),
+                        in_binary_array,
+                        in_selected_ion,
+                    ),
+                    _ => {}
                 }
-                b"spectrum" => {
-                    in_spectrum = true;
-                    let native_id = attr_unescaped(e, b"id").unwrap_or_default();
-                    cur_spec = Some(RawSpectrum {
-                        native_id,
-                        ms_level: 0,
-                        rt_seconds: 0.0,
-                        precursor_mz: None,
-                        precursor_charge: None,
-                        mz_array: None,
-                        int_array: None,
-                        unsupported_encoding: None,
-                    });
-                }
-                b"selectedIon" if in_spectrum => in_selected_ion = true,
-                b"binaryDataArray" if in_spectrum => {
-                    in_binary_array = true;
-                    cur_bin = Some(RawBinaryArray {
-                        kind: ArrayKind::Unknown,
-                        precision: FloatPrecision::F64,
-                        compression: Compression::None,
-                        unsupported_encoding: None,
-                        b64: String::new(),
-                    });
-                }
-                b"binary" if in_binary_array => in_binary = true,
-                b"cvParam" => handle_cv_param_element(
-                    e,
-                    &mut cur_param_group,
-                    in_spectrum,
-                    cur_spec.as_mut(),
-                    cur_bin.as_mut(),
-                    in_binary_array,
-                    in_selected_ion,
-                ),
-                b"referenceableParamGroupRef" if in_spectrum => handle_param_group_ref(
-                    e,
-                    &param_groups,
-                    cur_spec.as_mut(),
-                    cur_bin.as_mut(),
-                    in_binary_array,
-                    in_selected_ion,
-                ),
-                _ => {}
-            },
+            }
             Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"mzML" | b"indexedmzML" => saw_root = true,
-                b"cvParam" => handle_cv_param_element(
+                "mzML" | "indexedmzML" => {
+                    saw_root = true;
+                    saw_root_close = true;
+                }
+                "cvParam" => handle_cv_param_element(
                     e,
                     &mut cur_param_group,
                     in_spectrum,
@@ -402,7 +410,7 @@ fn read_raw_mzml_spectra(
                     in_binary_array,
                     in_selected_ion,
                 ),
-                b"referenceableParamGroupRef" if in_spectrum => handle_param_group_ref(
+                "referenceableParamGroupRef" if in_spectrum => handle_param_group_ref(
                     e,
                     &param_groups,
                     cur_spec.as_mut(),
@@ -413,62 +421,65 @@ fn read_raw_mzml_spectra(
                 _ => {}
             },
             Ok(Event::Text(e)) if in_binary => {
-                if let Some(ref spec) = cur_spec {
-                    let want_decode = ms_level_filter
-                        .map(|lvl| spec.ms_level == lvl)
-                        .unwrap_or(true);
-                    if want_decode {
-                        if let Some(ref mut bin) = cur_bin {
+                append_binary_payload(
+                    e.as_ref(),
+                    cur_spec.as_ref(),
+                    cur_bin.as_mut(),
+                    ms_level_filter,
+                );
+            }
+            Ok(Event::CData(e)) if in_binary => {
+                append_binary_payload(
+                    e.as_ref(),
+                    cur_spec.as_ref(),
+                    cur_bin.as_mut(),
+                    ms_level_filter,
+                );
+            }
+            Ok(Event::End(ref e)) => {
+                open_depth = open_depth.saturating_sub(1);
+                match e.local_name().as_ref() {
+                    "mzML" | "indexedmzML" => {
+                        if open_depth == 0 {
+                            saw_root_close = true;
+                        }
+                    }
+                    "referenceableParamGroup" => {
+                        if let Some((id, list)) = cur_param_group.take() {
+                            param_groups.insert(id, list);
+                        }
+                    }
+                    "binary" => in_binary = false,
+                    "binaryDataArray" => {
+                        in_binary_array = false;
+                        if let (Some(spec), Some(bin)) = (cur_spec.as_mut(), cur_bin.take()) {
                             if matches!(bin.kind, ArrayKind::Mz | ArrayKind::Intensity) {
-                                let txt = std::str::from_utf8(e.as_ref()).map_err(|err| {
-                                    MzmlError::InvalidMzml(format!(
-                                        "invalid UTF-8 in <binary>: {err}"
-                                    ))
-                                })?;
-                                for b in txt.bytes() {
-                                    if !b.is_ascii_whitespace() {
-                                        bin.b64.push(b as char);
+                                if let Some(ref enc) = bin.unsupported_encoding {
+                                    if spec.unsupported_encoding.is_none() {
+                                        spec.unsupported_encoding = Some(enc.clone());
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
-                b"referenceableParamGroup" => {
-                    if let Some((id, list)) = cur_param_group.take() {
-                        param_groups.insert(id, list);
-                    }
-                }
-                b"binary" => in_binary = false,
-                b"binaryDataArray" => {
-                    in_binary_array = false;
-                    if let (Some(spec), Some(bin)) = (cur_spec.as_mut(), cur_bin.take()) {
-                        if let Some(ref enc) = bin.unsupported_encoding {
-                            if spec.unsupported_encoding.is_none() {
-                                spec.unsupported_encoding = Some(enc.clone());
+                            match bin.kind {
+                                ArrayKind::Mz => spec.mz_array = Some(bin),
+                                ArrayKind::Intensity => spec.int_array = Some(bin),
+                                ArrayKind::Unknown => {}
                             }
                         }
-                        match bin.kind {
-                            ArrayKind::Mz => spec.mz_array = Some(bin),
-                            ArrayKind::Intensity => spec.int_array = Some(bin),
-                            ArrayKind::Unknown => {}
+                    }
+                    "selectedIon" => in_selected_ion = false,
+                    "spectrum" => {
+                        in_spectrum = false;
+                        in_binary_array = false;
+                        in_binary = false;
+                        in_selected_ion = false;
+                        if let Some(spec) = cur_spec.take() {
+                            raw_spectra.push(spec);
                         }
                     }
+                    _ => {}
                 }
-                b"selectedIon" => in_selected_ion = false,
-                b"spectrum" => {
-                    in_spectrum = false;
-                    in_binary_array = false;
-                    in_binary = false;
-                    in_selected_ion = false;
-                    if let Some(spec) = cur_spec.take() {
-                        raw_spectra.push(spec);
-                    }
-                }
-                _ => {}
-            },
+            }
             Ok(Event::Eof) => break,
             Err(e) => return Err(MzmlError::Xml(e)),
             _ => {}
@@ -481,12 +492,41 @@ fn read_raw_mzml_spectra(
             "missing <mzML> or <indexedmzML> root element".to_string(),
         ));
     }
-    if cur_spec.is_some() || cur_bin.is_some() || cur_param_group.is_some() {
+    if !saw_root_close
+        || open_depth != 0
+        || cur_spec.is_some()
+        || cur_bin.is_some()
+        || cur_param_group.is_some()
+    {
         return Err(MzmlError::InvalidMzml(
             "unexpected EOF inside unclosed XML element".to_string(),
         ));
     }
     Ok(raw_spectra)
+}
+
+fn append_binary_payload(
+    txt: &str,
+    cur_spec: Option<&RawSpectrum>,
+    cur_bin: Option<&mut RawBinaryArray>,
+    ms_level_filter: Option<u8>,
+) {
+    if let Some(spec) = cur_spec {
+        let want_decode = ms_level_filter
+            .map(|lvl| spec.ms_level == lvl)
+            .unwrap_or(true);
+        if want_decode {
+            if let Some(bin) = cur_bin {
+                if matches!(bin.kind, ArrayKind::Mz | ArrayKind::Intensity) {
+                    for b in txt.bytes() {
+                        if !b.is_ascii_whitespace() {
+                            bin.b64.push(b as char);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn handle_cv_param_element(
@@ -548,7 +588,7 @@ fn decode_raw_spectrum(
             Some(ref arr) if !arr.b64.is_empty() => decode_binary_array(arr)?,
             _ => Vec::new(),
         };
-        if !mzs.is_empty() && !ints.is_empty() && mzs.len() != ints.len() {
+        if mzs.len() != ints.len() {
             return Err(MzmlError::InvalidMzml(format!(
                 "spectrum '{}' has mismatched m/z ({}) and intensity ({}) array lengths",
                 raw.native_id,

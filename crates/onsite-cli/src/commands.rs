@@ -26,62 +26,119 @@ const DEFAULT_MIN_PSMS_MODEL: usize = 50;
 const DEFAULT_SEED: u64 = 42;
 const MAX_CHARGE_STATE_LIMIT: i32 = 50;
 
+use clap::Args;
+
+#[derive(Args, Debug)]
 pub(crate) struct CommonArgs {
+    #[arg(short = 'i', long = "in-file", alias = "in")]
     pub in_file: PathBuf,
+    #[arg(short = 'd', long = "id-file", alias = "id")]
     pub id_file: PathBuf,
+    #[arg(short = 'o', long = "out-file", alias = "out")]
     pub out_file: PathBuf,
+    #[arg(long = "fragment-mass-tolerance", default_value_t = 0.05)]
     pub fragment_mass_tolerance: f64,
+    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
     pub fragment_mass_unit: TolUnit,
+    #[arg(long = "threads", default_value_t = 1)]
     pub threads: usize,
+    #[arg(long = "add-decoys", default_value_t = false)]
     pub add_decoys: bool,
+    #[arg(long = "compute-all-scores", default_value_t = false)]
     pub compute_all_scores: bool,
 }
 
+#[derive(Args, Debug)]
 pub(crate) struct LucxorArgs {
+    #[arg(short = 'i', long = "input-spectrum", alias = "in-file", alias = "in")]
     pub input_spectrum: PathBuf,
+    #[arg(short = 'd', long = "input-id", alias = "id-file", alias = "id")]
     pub input_id: PathBuf,
+    #[arg(short = 'o', long = "output", alias = "out-file", alias = "out")]
     pub output: PathBuf,
+    #[arg(long = "fragment-method", value_enum, default_value_t = FragMethodArg::Cid)]
     pub fragment_method: FragMethodArg,
+    #[arg(long = "fragment-mass-tolerance", default_value_t = 0.5)]
     pub fragment_mass_tolerance: f64,
+    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
     pub fragment_mass_unit: TolUnit,
+    #[arg(long = "min-mz", default_value_t = 150.0)]
     pub min_mz: f64,
+    #[arg(long = "target-modifications")]
     pub target_modifications: Vec<String>,
+    #[arg(long = "neutral-losses")]
     pub neutral_losses: Vec<String>,
+    #[arg(long = "decoy-mass", default_value_t = 79.966331)]
     pub decoy_mass: f64,
+    #[arg(long = "max-charge-state", default_value_t = 5)]
     pub max_charge_state: i32,
+    #[arg(long = "max-peptide-length", default_value_t = 40)]
     pub max_peptide_length: usize,
+    #[arg(long = "max-num-perm", default_value_t = 16384)]
     pub max_num_perm: usize,
+    #[arg(long = "modeling-score-threshold")]
     pub modeling_score_threshold: Option<f64>,
+    #[arg(long = "scoring-threshold", default_value_t = 0.0)]
     pub scoring_threshold: f64,
+    #[arg(long = "min-num-psms-model", default_value_t = 50)]
     pub min_num_psms_model: usize,
+    #[arg(long = "threads", default_value_t = 1)]
     pub threads: usize,
+    #[arg(long = "seed", default_value_t = 42)]
     pub seed: u64,
+    #[arg(long = "disable-split-by-charge", default_value_t = false)]
     pub disable_split_by_charge: bool,
+    #[arg(long = "add-decoys", default_value_t = false)]
     pub add_decoys: bool,
+    #[arg(long = "compute-all-scores", default_value_t = false)]
     pub compute_all_scores: bool,
 }
 
+#[derive(Args, Debug)]
 pub(crate) struct AllArgs {
+    #[arg(short = 'i', long = "in-file", alias = "in")]
     pub in_file: PathBuf,
+    #[arg(short = 'd', long = "id-file", alias = "id")]
     pub id_file: PathBuf,
+    #[arg(short = 'o', long = "out-file", alias = "out")]
     pub out_file: PathBuf,
+    #[arg(long = "fragment-mass-tolerance", default_value_t = 0.05)]
     pub fragment_mass_tolerance: f64,
+    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
     pub fragment_mass_unit: TolUnit,
+    #[arg(long = "fragment-method", value_enum, default_value_t = FragMethodArg::Cid)]
     pub fragment_method: FragMethodArg,
+    #[arg(long = "threads", default_value_t = 1)]
     pub threads: usize,
+    #[arg(long = "add-decoys", default_value_t = false)]
     pub add_decoys: bool,
+    #[arg(long = "modeling-score-threshold")]
     pub modeling_score_threshold: Option<f64>,
+    #[arg(long = "min-num-psms-model", default_value_t = 50)]
     pub min_num_psms_model: usize,
+    #[arg(long = "seed", default_value_t = 42)]
     pub seed: u64,
 }
 
+#[derive(Args, Debug)]
 pub(crate) struct DecoyFlrArgs {
+    #[arg(long = "ascore")]
     pub ascore: Option<PathBuf>,
+    #[arg(long = "phosphors")]
     pub phosphors: Option<PathBuf>,
+    #[arg(long = "lucxor")]
     pub lucxor: Option<PathBuf>,
+    #[arg(
+        long = "q-value-threshold",
+        default_value_t = 0.01,
+        allow_hyphen_values = true
+    )]
     pub q_value_threshold: f64,
+    #[arg(long = "flr-threshold", default_value_t = 0.05)]
     pub flr_threshold: f64,
+    #[arg(long = "no-collapse", default_value_t = false)]
     pub no_collapse: bool,
+    #[arg(long = "out-prefix")]
     pub out_prefix: Option<String>,
 }
 
@@ -102,6 +159,23 @@ fn configure_threads(threads: usize) -> usize {
 fn validate_positive_finite(name: &str, v: f64) -> Result<(), Box<dyn std::error::Error>> {
     if !v.is_finite() || v <= 0.0 {
         return Err(format!("--{name} must be finite and > 0 (got {v})").into());
+    }
+    Ok(())
+}
+
+fn check_batch_errors(
+    algo: &str,
+    errors: usize,
+    id_file: &Path,
+    out_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if errors > 0 {
+        return Err(format!(
+            "{algo} encountered {errors} error(s) while scoring {}; partial output retained at {}",
+            id_file.display(),
+            out_dir.display()
+        )
+        .into());
     }
     Ok(())
 }
@@ -214,7 +288,7 @@ pub(crate) fn run_ascore(args: CommonArgs) -> Result<(), Box<dyn std::error::Err
         t0.elapsed().as_secs_f64(),
         out_dir.display(),
     );
-    Ok(())
+    check_batch_errors("AScore", stats.errors, &args.id_file, &out_dir)
 }
 
 pub(crate) fn run_phosphors(args: CommonArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -266,7 +340,7 @@ pub(crate) fn run_phosphors(args: CommonArgs) -> Result<(), Box<dyn std::error::
         t0.elapsed().as_secs_f64(),
         out_dir.display(),
     );
-    Ok(())
+    check_batch_errors("PhosphoRS", stats.errors, &args.id_file, &out_dir)
 }
 
 pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -385,7 +459,7 @@ pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Err
         t0.elapsed().as_secs_f64(),
         out_dir.display(),
     );
-    Ok(())
+    check_batch_errors("LucXor", stats.errors, &args.input_id, &out_dir)
 }
 
 pub(crate) fn run_all(args: AllArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -493,13 +567,28 @@ fn run_all_pipeline(
     let out_dir = write_identifications(&args.out_file, &dataset, &merged)?;
     log::info!(
         target: "summary",
-        "All complete: merged={} relocated={} seq_mismatch={} total_time={:.3}s -> {}",
+        "All complete: merged={} relocated={} seq_mismatch={} errors=(ascore:{},phosphors:{},lucxor:{}) total_time={:.3}s -> {}",
         m_stats.merged,
         m_stats.relocated,
         m_stats.seq_mismatch,
+        a_stats.errors,
+        p_stats.errors,
+        l_stats.errors,
         t0.elapsed().as_secs_f64(),
         out_dir.display(),
     );
+    let total_errors = a_stats.errors + p_stats.errors + l_stats.errors;
+    if total_errors > 0 {
+        return Err(format!(
+            "All-algorithms pipeline encountered {total_errors} error(s) (AScore={}, PhosphoRS={}, LucXor={}) while scoring {}; partial output retained at {}",
+            a_stats.errors,
+            p_stats.errors,
+            l_stats.errors,
+            args.id_file.display(),
+            out_dir.display()
+        )
+        .into());
+    }
     Ok(())
 }
 

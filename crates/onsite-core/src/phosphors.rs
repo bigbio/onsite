@@ -170,14 +170,14 @@ pub fn phosphors_binomial_tail(k: usize, n: usize, p: f64) -> f64 {
     if k == 0 {
         return 1.0;
     }
+    if k > n {
+        return 0.0;
+    }
     if p <= 0.0 {
         return 0.0;
     }
     if p >= 1.0 {
         return 1.0;
-    }
-    if k > n {
-        return 0.0;
     }
     binomial_p_ge(n, k, p)
 }
@@ -453,8 +453,11 @@ fn reduce_by_peak_depth_optimization(
     while cur < max_mz {
         let hi = cur + WINDOW_SIZE_MZ;
         let stalling = !hi.is_finite() || hi <= cur;
+        let final_hi = max_mz + 1.0;
         let sel_hi = if !stalling && hi < max_mz {
             hi
+        } else if final_hi.is_finite() && final_hi > max_mz {
+            final_hi
         } else {
             f64::INFINITY
         };
@@ -943,8 +946,9 @@ where
                 return (out, false, false, false);
             };
 
+            let orig_canonical = seq.to_proforma_unimod();
             let new_pf = res.best_sequence.to_proforma_unimod();
-            let relocated = !orig_pf.is_empty() && orig_pf != new_pf;
+            let relocated = orig_canonical != new_pf;
 
             let regular_count = seq.count_mod("Phospho");
             let decoy_count = seq.count_mod("PhosphoDecoy");

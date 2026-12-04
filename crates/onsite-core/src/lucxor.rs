@@ -109,7 +109,7 @@ fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
                         .iter()
                         .find(|a| a.score_name == score_type)
                         .map(|a| a.score_value)
-                        .unwrap_or(f64::NAN)
+                        .unwrap_or(p.score)
                 }
             } else {
                 p.additional_scores
@@ -183,6 +183,12 @@ fn resolve_modeling_threshold(config: &LucXorConfig, score_type: &str, all_score
     0.95
 }
 
+enum PrepareOutcome {
+    Ready(Box<PreparedPsm>),
+    Skipped,
+    Error,
+}
+
 /// Run the full two-stage LucXor pipeline over all PSMs in parallel.
 pub fn run_lucxor_batch<'a, F>(
     psms: &[PsmRecord],
@@ -200,16 +206,20 @@ where
     let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
     let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
 
-    let prepared: Vec<Option<PreparedPsm>> = psms
+    let prepared: Vec<PrepareOutcome> = psms
         .par_iter()
         .enumerate()
         .map(|(idx, psm)| {
-            let seq = PeptideSequence::parse(&psm.peptidoform).ok()?;
+            let Ok(seq) = PeptideSequence::parse(&psm.peptidoform) else {
+                return PrepareOutcome::Error;
+            };
             if config.max_peptide_length > 0 && seq.len() > config.max_peptide_length {
-                return None;
+                return PrepareOutcome::Skipped;
             }
             let orig_openms = seq.to_openms_string();
-            let spec_raw = lookup_spectrum(psm)?;
+            let Some(spec_raw) = lookup_spectrum(psm) else {
+                return PrepareOutcome::Error;
+            };
             let lspec = LucXorSpectrum::from_spectrum(spec_raw);
 
             let num_pps = seq
@@ -221,7 +231,7 @@ where
             let has_phospho = num_rps > 0;
             let is_unambiguous = num_pps == num_rps;
 
-            Some(PreparedPsm {
+            PrepareOutcome::Ready(Box::new(PreparedPsm {
                 seq,
                 orig_openms,
                 charge: psm.precursor_charge,
@@ -231,14 +241,16 @@ where
                 num_rps,
                 is_unambiguous,
                 has_phospho,
-            })
+            }))
         })
         .collect();
 
     let mut phospho_count = 0usize;
     let mut train_indices: Vec<usize> = Vec::new();
-    for (idx, prep_opt) in prepared.iter().enumerate() {
-        let Some(p) = prep_opt else { continue };
+    for (idx, outcome) in prepared.iter().enumerate() {
+        let PrepareOutcome::Ready(p) = outcome else {
+            continue;
+        };
         if p.num_pps > 0 && p.num_rps > 0 {
             phospho_count += 1;
             let passes = if higher_better {
@@ -254,13 +266,13 @@ where
 
     let training_samples: Vec<TrainingSample<'_>> = train_indices
         .iter()
-        .filter_map(|&idx| {
-            let p = prepared[idx].as_ref()?;
-            Some(TrainingSample {
+        .filter_map(|&idx| match &prepared[idx] {
+            PrepareOutcome::Ready(p) => Some(TrainingSample {
                 sequence: &p.seq,
                 charge: p.charge,
                 spectrum: &p.spectrum,
-            })
+            }),
+            PrepareOutcome::Skipped | PrepareOutcome::Error => None,
         })
         .collect();
 
@@ -268,10 +280,22 @@ where
 
     let r1_outcomes: Vec<Option<Round1Outcome>> = prepared
         .par_iter()
-        .map(|prep_opt| {
-            let p = prep_opt.as_ref()?;
+        .map(|outcome| {
+            let PrepareOutcome::Ready(p) = outcome else {
+                return None;
+            };
             if !p.has_phospho || p.spectrum.is_empty() {
                 return None;
+            }
+            if config.scoring_threshold.is_finite() && config.scoring_threshold > 0.0 {
+                let passes_scoring = if higher_better {
+                    p.input_score.is_finite() && p.input_score >= config.scoring_threshold
+                } else {
+                    p.input_score.is_finite() && p.input_score <= config.scoring_threshold
+                };
+                if !passes_scoring {
+                    return None;
+                }
             }
             let charge_model = model.get_charge_model(p.charge)?;
             Some(score_psm_round1(
@@ -309,8 +333,10 @@ where
         .enumerate()
         .map(|(idx, psm)| {
             let mut out = psm.clone();
-            let Some(prep) = prepared[idx].as_ref() else {
-                return (out, false, true);
+            let prep = match &prepared[idx] {
+                PrepareOutcome::Ready(p) => p,
+                PrepareOutcome::Skipped => return (out, false, false),
+                PrepareOutcome::Error => return (out, false, true),
             };
 
             if !prep.has_phospho {
@@ -352,8 +378,9 @@ where
                 (1.0, 1.0)
             };
 
+            let orig_canonical = prep.seq.to_proforma_unimod().to_ascii_uppercase();
             let new_pf = best_seq.to_proforma_unimod().to_ascii_uppercase();
-            let relocated = !psm.peptidoform.is_empty() && psm.peptidoform != new_pf;
+            let relocated = orig_canonical != new_pf;
 
             let metas = vec![
                 MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
@@ -504,13 +531,18 @@ fn score_psm_round1(
                 .min(16_384),
         );
 
+        let mod_mass = if is_decoy {
+            config.decoy_mass
+        } else {
+            PHOSPHO_MASS
+        };
         for z in 1..max_z {
             let zf = z as f64;
             for i in 2..n {
                 let b_mods = mod_prefix[i] as f64;
                 let b_ox = ox_prefix[i] as f64;
                 let b_mass =
-                    cumsum[i] + b_mods * PHOSPHO_MASS + b_ox * OXIDATION_MASS + PROTON_MASS * zf;
+                    cumsum[i] + b_mods * mod_mass + b_ox * OXIDATION_MASS + PROTON_MASS * zf;
                 let b_mz = b_mass / zf;
                 if b_mz > config.min_mz {
                     theo_mz.push(b_mz);
@@ -530,7 +562,7 @@ fn score_psm_round1(
                 let y_mods = (total_mods - mod_prefix[i]) as f64;
                 let y_ox = (ox_prefix[n] - ox_prefix[i]) as f64;
                 let y_mass = (total_unmod_mass - cumsum[i])
-                    + y_mods * PHOSPHO_MASS
+                    + y_mods * mod_mass
                     + y_ox * OXIDATION_MASS
                     + WATER_MASS
                     + PROTON_MASS * zf;

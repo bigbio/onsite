@@ -35,13 +35,24 @@ impl MetaValue {
     }
 }
 
-/// Format a float cleanly (matching Python `str(float)` behavior for integers like `1000.0`, `-1.0`).
+/// Format a float matching Python `str(float)` conventions (including `.0` for integers and
+/// zero-padded signed exponents like `1e-07` / `1e+16`).
 pub fn format_py_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".to_string();
     }
     if v.is_infinite() {
         return if v.is_sign_positive() { "inf" } else { "-inf" }.to_string();
+    }
+    let abs = v.abs();
+    if abs != 0.0 && !(1e-4..1e16).contains(&abs) {
+        let sci = format!("{v:e}");
+        if let Some((mant, exp_str)) = sci.split_once('e') {
+            if let Ok(exp) = exp_str.parse::<i32>() {
+                let sign = if exp < 0 { '-' } else { '+' };
+                return format!("{mant}e{sign}{:02}", exp.unsigned_abs());
+            }
+        }
     }
     let s = format!("{v}");
     if !s.contains('.') && !s.contains('e') && !s.contains('E') {
@@ -113,6 +124,8 @@ pub struct PsmRecord {
     pub score_type: String,
     pub higher_score_better: bool,
     pub hit_index: i32,
+    #[serde(default)]
+    pub search_rank: Option<i32>,
     pub peptide_identification_index: i32,
     pub psm_metavalues: Vec<MetaValue>,
     pub spectrum_metavalues: Vec<MetaValue>,

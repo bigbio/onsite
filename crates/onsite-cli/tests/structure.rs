@@ -55,8 +55,173 @@ fn live_src_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn live_code_before_tests(content: &str) -> &str {
-    content.split("#[cfg(test)]").next().unwrap_or(content)
+fn all_crates_rs_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_files(&root.join("crates"), "rs", &mut out);
+    out
+}
+
+fn root_markdown_files(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .collect();
+    out.sort();
+    out
+}
+
+fn all_text_scan_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = all_crates_rs_files(root);
+    collect_files(&root.join("docs"), "md", &mut files);
+    files.extend(root_markdown_files(root));
+    files
+}
+
+fn scan_code_braces(line: &str) -> (isize, bool, bool) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut delta = 0isize;
+    let mut saw_open = false;
+    let mut saw_semi_at_zero = false;
+    let mut in_str = false;
+    let mut in_char = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && i + 2 < bytes.len() {
+            let next_is_char_end = (bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'')
+                || (bytes[i + 1] == b'\\' && i + 3 < bytes.len() && bytes[i + 3] == b'\'');
+            if next_is_char_end {
+                in_char = true;
+                i += 1;
+                continue;
+            }
+        }
+        match b {
+            b'{' => {
+                delta += 1;
+                saw_open = true;
+            }
+            b'}' => delta -= 1,
+            b';' if delta == 0 && !saw_open => saw_semi_at_zero = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    (delta, saw_open, saw_semi_at_zero)
+}
+
+fn live_lines_excluding_cfg_tests(content: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim_start();
+        if trimmed.starts_with("#[cfg(test)]") {
+            i += 1;
+            while i < lines.len() {
+                let t = lines[i].trim_start();
+                if t.is_empty() || t.starts_with("#[") || t.starts_with("//") {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut depth = 0isize;
+            let mut opened = false;
+            while i < lines.len() {
+                let (delta, saw_open, saw_semi) = scan_code_braces(lines[i]);
+                if saw_open {
+                    opened = true;
+                }
+                depth += delta;
+                i += 1;
+                if (opened && depth <= 0) || (!opened && saw_semi) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push((i + 1, lines[i]));
+        i += 1;
+    }
+    out
+}
+
+fn extract_fn_name(trimmed: &str) -> Option<&str> {
+    let mut s = trimmed;
+    if let Some(rest) = s.strip_prefix("pub") {
+        if let Some(after_paren) = rest.strip_prefix('(') {
+            let close = after_paren.find(')')?;
+            s = after_paren[close + 1..].trim_start();
+        } else if rest.starts_with(char::is_whitespace) {
+            s = rest.trim_start();
+        }
+    }
+    loop {
+        if let Some(rest) = s
+            .strip_prefix("default ")
+            .or_else(|| s.strip_prefix("const "))
+            .or_else(|| s.strip_prefix("async "))
+            .or_else(|| s.strip_prefix("unsafe "))
+        {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("extern") {
+            if rest.starts_with(char::is_whitespace) || rest.starts_with('"') {
+                let r = rest.trim_start();
+                if let Some(quoted) = r.strip_prefix('"') {
+                    let end_q = quoted.find('"')?;
+                    s = quoted[end_q + 1..].trim_start();
+                } else {
+                    s = r;
+                }
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    let rest = s.strip_prefix("fn ")?;
+    let name = rest.split(['(', '<', ' ']).next().unwrap_or("unknown");
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 fn rel(root: &Path, path: &Path) -> String {
@@ -155,45 +320,33 @@ fn no_function_over_the_budget() {
     let mut violations = Vec::new();
     for path in live_src_files(&root) {
         let text = fs::read_to_string(&path).expect("read source file");
-        let lines: Vec<&str> = live_code_before_tests(&text).lines().collect();
+        let lines = live_lines_excluding_cfg_tests(&text);
         let mut i = 0;
         while i < lines.len() {
-            let trimmed = lines[i].trim_start();
-            let is_fn = trimmed.starts_with("fn ")
-                || trimmed.starts_with("pub fn ")
-                || trimmed.starts_with("pub(crate) fn ")
-                || trimmed.starts_with("pub(super) fn ")
-                || trimmed.starts_with("async fn ")
-                || trimmed.starts_with("pub async fn ");
-            if is_fn {
-                let name = trimmed
-                    .split("fn ")
-                    .nth(1)
-                    .and_then(|s| s.split(['(', '<']).next())
-                    .unwrap_or("unknown");
-                let start = i;
+            let trimmed = lines[i].1.trim_start();
+            if let Some(name) = extract_fn_name(trimmed) {
+                let start_idx = i;
+                let start_line = lines[i].0;
                 let mut depth = 0isize;
                 let mut opened = false;
                 let mut j = i;
                 while j < lines.len() {
-                    let line = lines[j];
-                    let code = line.split("//").next().unwrap_or(line);
-                    for ch in code.chars() {
-                        if ch == '{' {
-                            depth += 1;
-                            opened = true;
-                        } else if ch == '}' {
-                            depth -= 1;
-                        }
+                    let (delta, saw_open, saw_semi) = scan_code_braces(lines[j].1);
+                    if saw_open {
+                        opened = true;
+                    }
+                    depth += delta;
+                    if !opened && saw_semi {
+                        i = j;
+                        break;
                     }
                     if opened && depth == 0 {
-                        let len = j - start + 1;
+                        let len = j - start_idx + 1;
                         if len > MAX_FN_LINES {
                             violations.push(format!(
-                                "{}::{name} (L{}-L{}): {len} lines (> {MAX_FN_LINES})",
+                                "{}::{name} (L{start_line}-L{}): {len} lines (> {MAX_FN_LINES})",
                                 rel(&root, &path),
-                                start + 1,
-                                j + 1
+                                lines[j].0
                             ));
                         }
                         i = j;
@@ -218,13 +371,13 @@ fn no_unwrap_or_expect_in_live_code() {
     let mut violations = Vec::new();
     for path in live_src_files(&root) {
         let text = fs::read_to_string(&path).expect("read source file");
-        for (idx, line) in live_code_before_tests(&text).lines().enumerate() {
+        for (line_no, line) in live_lines_excluding_cfg_tests(&text) {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 continue;
             }
             if line.contains(".unwrap()") || line.contains(".expect(") {
-                violations.push(format!("{}:{}: {}", rel(&root, &path), idx + 1, trimmed));
+                violations.push(format!("{}:{line_no}: {trimmed}", rel(&root, &path)));
             }
         }
     }
@@ -242,13 +395,13 @@ fn no_print_macros_in_live_code() {
     let forbidden = ["println!(", "eprintln!(", "print!(", "eprint!(", "dbg!("];
     for path in live_src_files(&root) {
         let text = fs::read_to_string(&path).expect("read source file");
-        for (idx, line) in live_code_before_tests(&text).lines().enumerate() {
+        for (line_no, line) in live_lines_excluding_cfg_tests(&text) {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 continue;
             }
             if forbidden.iter().any(|tok| line.contains(tok)) {
-                violations.push(format!("{}:{}: {}", rel(&root, &path), idx + 1, trimmed));
+                violations.push(format!("{}:{line_no}: {trimmed}", rel(&root, &path)));
             }
         }
     }
@@ -287,11 +440,11 @@ fn no_single_line_slash_comments_in_live_code() {
     let mut violations = Vec::new();
     for path in live_src_files(&root) {
         let text = fs::read_to_string(&path).expect("read source file");
-        for (idx, line) in live_code_before_tests(&text).lines().enumerate() {
+        for (line_no, line) in live_lines_excluding_cfg_tests(&text) {
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix("//") {
                 if !rest.starts_with('/') && !rest.starts_with('!') {
-                    violations.push(format!("{}:{}: {}", rel(&root, &path), idx + 1, trimmed));
+                    violations.push(format!("{}:{line_no}: {trimmed}", rel(&root, &path)));
                 }
             }
         }
@@ -310,13 +463,13 @@ fn no_env_var_reads_in_live_code() {
     let forbidden = ["env::var(", "env::var_os(", "env::vars(", "env::vars_os("];
     for path in live_src_files(&root) {
         let text = fs::read_to_string(&path).expect("read source file");
-        for (idx, line) in live_code_before_tests(&text).lines().enumerate() {
+        for (line_no, line) in live_lines_excluding_cfg_tests(&text) {
             let trimmed = line.trim_start();
             if trimmed.starts_with("//") {
                 continue;
             }
             if forbidden.iter().any(|tok| line.contains(tok)) {
-                violations.push(format!("{}:{}: {}", rel(&root, &path), idx + 1, trimmed));
+                violations.push(format!("{}:{line_no}: {trimmed}", rel(&root, &path)));
             }
         }
     }
@@ -335,6 +488,21 @@ struct CitationEntry {
     doi_or_url: String,
 }
 
+fn apply_yaml_field(entry: &mut CitationEntry, kv: &str) {
+    let kv = kv.trim();
+    if let Some(v) = kv.strip_prefix("key:") {
+        entry.key = v.trim().trim_matches(['\'', '"']).to_string();
+    } else if let Some(v) = kv.strip_prefix("authors:") {
+        entry.authors = v.trim().trim_matches(['\'', '"']).to_string();
+    } else if let Some(v) = kv.strip_prefix("title:") {
+        entry.title = v.trim().trim_matches(['\'', '"']).to_string();
+    } else if let Some(v) = kv.strip_prefix("year:") {
+        entry.year = v.trim().parse::<u32>().ok();
+    } else if let Some(v) = kv.strip_prefix("doi:").or_else(|| kv.strip_prefix("url:")) {
+        entry.doi_or_url = v.trim().trim_matches(['\'', '"']).to_string();
+    }
+}
+
 fn parse_citations_yaml(path: &Path) -> Vec<CitationEntry> {
     let text = fs::read_to_string(path).expect("read docs/citations.yaml");
     let mut entries = Vec::new();
@@ -344,30 +512,30 @@ fn parse_citations_yaml(path: &Path) -> Vec<CitationEntry> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("- key:") {
-            if let Some(prev) = cur.take() {
-                entries.push(prev);
-            }
-            cur = Some(CitationEntry {
-                key: rest.trim().trim_matches(['\'', '"']).to_string(),
-                authors: String::new(),
-                title: String::new(),
-                year: None,
-                doi_or_url: String::new(),
-            });
-        } else if let Some(entry) = cur.as_mut() {
-            if let Some(v) = line.strip_prefix("authors:") {
-                entry.authors = v.trim().trim_matches(['\'', '"']).to_string();
-            } else if let Some(v) = line.strip_prefix("title:") {
-                entry.title = v.trim().trim_matches(['\'', '"']).to_string();
-            } else if let Some(v) = line.strip_prefix("year:") {
-                entry.year = v.trim().parse::<u32>().ok();
-            } else if let Some(v) = line
-                .strip_prefix("doi:")
-                .or_else(|| line.strip_prefix("url:"))
+        if !raw.starts_with(' ') && !raw.starts_with('\t') {
+            if let Some(rest) = line
+                .strip_prefix("- ")
+                .or_else(|| (line == "-").then_some(""))
             {
-                entry.doi_or_url = v.trim().trim_matches(['\'', '"']).to_string();
+                if let Some(prev) = cur.take() {
+                    entries.push(prev);
+                }
+                let mut entry = CitationEntry {
+                    key: String::new(),
+                    authors: String::new(),
+                    title: String::new(),
+                    year: None,
+                    doi_or_url: String::new(),
+                };
+                if !rest.is_empty() {
+                    apply_yaml_field(&mut entry, rest);
+                }
+                cur = Some(entry);
+                continue;
             }
+        }
+        if let Some(entry) = cur.as_mut() {
+            apply_yaml_field(entry, line);
         }
     }
     if let Some(prev) = cur {
@@ -415,21 +583,15 @@ fn every_cited_key_is_in_the_registry() {
         .map(|e| e.key)
         .collect();
 
-    let mut files = live_src_files(&root);
-    collect_files(&root.join("docs/dev"), "md", &mut files);
-    for doc in ["AGENTS.md", "ARCHITECTURE.md", "CONTRIBUTING.md"] {
-        let p = root.join(doc);
-        if p.exists() {
-            files.push(p);
-        }
-    }
+    let files = all_text_scan_files(&root);
+    let cite_prefix = concat!("[ci", "te:");
 
     let mut violations = Vec::new();
     for path in files {
         let text = fs::read_to_string(&path).expect("read file");
         let mut rest = text.as_str();
-        while let Some(pos) = rest.find("[cite:") {
-            let after = &rest[pos + 6..];
+        while let Some(pos) = rest.find(cite_prefix) {
+            let after = &rest[pos + cite_prefix.len()..];
             if after.starts_with(char::is_whitespace) || after.starts_with("key]") {
                 rest = after;
                 continue;
@@ -446,7 +608,7 @@ fn every_cited_key_is_in_the_registry() {
                     rest = &after[end + 1..];
                 }
                 _ => {
-                    violations.push(format!("{}: malformed `[cite:` marker", rel(&root, &path)));
+                    violations.push(format!("{}: malformed citation marker", rel(&root, &path)));
                     rest = after;
                 }
             }
@@ -462,14 +624,7 @@ fn every_cited_key_is_in_the_registry() {
 #[test]
 fn no_site_identifiers_in_committed_text() {
     let root = repo_root();
-    let mut files = live_src_files(&root);
-    collect_files(&root.join("docs/dev"), "md", &mut files);
-    for name in ["AGENTS.md", "ARCHITECTURE.md", "CONTRIBUTING.md"] {
-        let p = root.join(name);
-        if p.exists() {
-            files.push(p);
-        }
-    }
+    let files = all_text_scan_files(&root);
     let bad_prefixes = [
         concat!("/User", "s/"),
         concat!("/hom", "e/"),

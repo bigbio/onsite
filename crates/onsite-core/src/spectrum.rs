@@ -127,28 +127,43 @@ pub fn generate_theoretical_spectrum(
         return Ok(Vec::new());
     }
 
+    if seq.residue_mods.len() != len {
+        return Err(ChemistryError::InvalidSyntax(format!(
+            "residue_mods length ({}) does not match residues length ({len})",
+            seq.residue_mods.len()
+        )));
+    }
+
     let db = ModDb::global();
 
     let mut res_masses = Vec::with_capacity(len);
-    let mut res_losses: Vec<Vec<(&str, f64)>> = Vec::with_capacity(len);
+    let mut res_losses: Vec<Vec<(&str, f64)>> = if cfg.add_losses {
+        Vec::with_capacity(len)
+    } else {
+        Vec::new()
+    };
 
     for (idx, &aa) in seq.residues.iter().enumerate() {
         let mut m = residue_internal_mass(aa).ok_or(ChemistryError::UnknownResidue(aa as char))?;
-        let mut losses_here: Vec<(&str, f64)> = Vec::new();
         if let Some(ref mod_name) = seq.residue_mods[idx] {
             m += db
                 .diff_mono_mass(mod_name, Some(aa as char))
                 .ok_or_else(|| ChemistryError::UnknownModification(mod_name.clone()))?;
-            for l in db.neutral_losses(mod_name, Some(aa as char)) {
-                losses_here.push((l.formula.as_str(), l.mass));
+            if cfg.add_losses {
+                let mut losses_here: Vec<(&str, f64)> = Vec::new();
+                for l in db.neutral_losses(mod_name, Some(aa as char)) {
+                    losses_here.push((l.formula.as_str(), l.mass));
+                }
+                res_losses.push(losses_here);
             }
-        } else {
+        } else if cfg.add_losses {
+            let mut losses_here: Vec<(&str, f64)> = Vec::new();
             for &(f, lm) in residue_neutral_losses(aa) {
                 losses_here.push((f, lm));
             }
+            res_losses.push(losses_here);
         }
         res_masses.push(m);
-        res_losses.push(losses_here);
     }
 
     let nterm_mass = match &seq.nterm_mod {

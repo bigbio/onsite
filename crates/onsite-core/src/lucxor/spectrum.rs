@@ -50,20 +50,30 @@ impl LucXorSpectrum {
             vec![0.0; n]
         };
 
-        let mut sorted_rel = rel_intensity.clone();
-        sorted_rel.sort_by(|a, b| a.total_cmp(b));
-        let median_i = if n % 2 == 1 {
-            sorted_rel[n / 2]
+        let mut sorted_raw = raw_intensity.clone();
+        sorted_raw.sort_by(|a, b| a.total_cmp(b));
+        let median_raw = if n % 2 == 1 {
+            sorted_raw[n / 2]
         } else {
-            0.5 * (sorted_rel[n / 2 - 1] + sorted_rel[n / 2])
+            0.5 * (sorted_raw[n / 2 - 1] + sorted_raw[n / 2])
         };
 
-        let norm_intensity: Vec<f64> = rel_intensity
+        let log_floor = 1e-300_f64.ln();
+        let log_median_raw = if median_raw > 0.0 && median_raw.is_finite() {
+            Some(median_raw.ln())
+        } else {
+            None
+        };
+        let norm_intensity: Vec<f64> = raw_intensity
             .iter()
-            .map(|&r| {
-                if median_i > 0.0 && median_i.is_finite() {
-                    let d = (r / median_i).max(1e-300);
-                    d.ln()
+            .map(|&raw| {
+                if let Some(lm) = log_median_raw {
+                    let lr = raw.ln();
+                    if lr.is_finite() {
+                        (lr - lm).max(log_floor)
+                    } else {
+                        log_floor
+                    }
                 } else {
                     0.0
                 }

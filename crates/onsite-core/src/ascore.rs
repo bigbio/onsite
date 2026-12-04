@@ -106,34 +106,68 @@ impl AScore {
             return unscored();
         }
 
+        if !self.config.unambiguous_score.is_finite() {
+            return unscored();
+        }
+
+        let mut sorted_peaks: Vec<Peak> = real_spectrum
+            .peaks
+            .iter()
+            .copied()
+            .filter(|p| {
+                p.mz.is_finite() && p.intensity.is_finite() && p.mz >= 0.0 && p.intensity >= 0.0
+            })
+            .collect();
+        if sorted_peaks.is_empty() {
+            return unscored();
+        }
+
         let n_events = if self.config.add_decoys {
             regular_in + decoy_in
         } else {
             regular_in
         };
 
-        let sites = self.get_sites(seq);
-        if n_events == 0 || sites.is_empty() {
+        let seq_without_phospho = if self.config.add_decoys {
+            seq.without_mods(&["Phospho", "PhosphoDecoy"])
+        } else {
+            seq.without_mods(&["Phospho"])
+        };
+
+        let sites = self.get_sites(&seq_without_phospho);
+        if n_events == 0 || sites.is_empty() || sites.len() < n_events {
             return unscored();
         }
 
         if sites.len() == n_events {
+            let mut localized_seq = seq_without_phospho;
             let mut site_scores = BTreeMap::new();
             let mut ordered = Vec::with_capacity(sites.len());
             for &s in &sites {
+                let aa = localized_seq.residues[s];
+                let mod_name = if is_phospho_site(aa) {
+                    "Phospho"
+                } else {
+                    "PhosphoDecoy"
+                };
+                if s < localized_seq.residue_mods.len() {
+                    localized_seq.residue_mods[s] = Some(mod_name.to_string());
+                }
                 site_scores.insert(s, self.config.unambiguous_score);
                 ordered.push(self.config.unambiguous_score);
             }
-            let proforma = self.generate_proforma(seq, &site_scores);
+            let proforma = self.generate_proforma(&localized_seq, &site_scores);
+            let reg_cnt = localized_seq.count_mod("Phospho");
+            let dec_cnt = localized_seq.count_mod("PhosphoDecoy");
             return AScoreResult {
-                localized_sequence: seq.clone(),
+                localized_sequence: localized_seq,
                 best_ascore: self.config.unambiguous_score,
                 pep_score: self.config.unambiguous_score,
                 ordered_site_ascores: ordered,
                 site_scores_0based: site_scores,
                 proforma: Some(proforma),
-                regular_phospho_count: seq.count_mod("Phospho"),
-                phospho_decoy_count: seq.count_mod("PhosphoDecoy"),
+                regular_phospho_count: reg_cnt,
+                phospho_decoy_count: dec_cnt,
                 scored: true,
             };
         }
@@ -143,12 +177,6 @@ impl AScore {
                 Some(p) if !p.is_empty() => p,
                 _ => return unscored(),
             };
-
-        let seq_without_phospho = if self.config.add_decoys {
-            seq.without_mods(&["Phospho", "PhosphoDecoy"])
-        } else {
-            seq.without_mods(&["Phospho"])
-        };
 
         let theo_cfg = TheoSpecConfig {
             add_b_ions: true,
@@ -178,36 +206,30 @@ impl AScore {
             perm_seqs.push(cand);
         }
 
-        let mut sorted_peaks: Vec<Peak> = real_spectrum
-            .peaks
-            .iter()
-            .copied()
-            .filter(|p| {
-                p.mz.is_finite() && p.intensity.is_finite() && p.mz >= 0.0 && p.intensity >= 0.0
-            })
-            .collect();
-        if sorted_peaks.is_empty() {
-            return unscored();
-        }
         sorted_peaks.sort_by(|a, b| a.mz.total_cmp(&b.mz));
         let max_mz = sorted_peaks.last().map(|p| p.mz).unwrap_or(0.0);
 
         let windows_depth_mz = peak_picking_depth_arrays(&sorted_peaks);
+        let depth_peaks: [Vec<f64>; 10] = std::array::from_fn(|d| {
+            let mut merged = Vec::with_capacity(windows_depth_mz.len() * (d + 1));
+            for win in &windows_depth_mz {
+                merged.extend_from_slice(&win[d]);
+            }
+            merged.sort_by(|a, b| a.total_cmp(b));
+            merged
+        });
         let base_p = self.compute_base_probability(max_mz);
 
         let mut peptide_site_scores: Vec<[f64; 10]> = Vec::with_capacity(th_mzs.len());
         for th in &th_mzs {
             let n_total = th.len();
             let mut scores = [0.0f64; 10];
-            for depth in 1..=10usize {
-                let mut n_matched = 0usize;
-                for win in &windows_depth_mz {
-                    n_matched += self.count_matched_mz(th, &win[depth - 1]);
-                }
-                let p = (depth as f64) * base_p;
+            for (d_idx, exp_mz) in depth_peaks.iter().enumerate() {
+                let n_matched = self.count_matched_mz(th, exp_mz);
+                let p = ((d_idx + 1) as f64) * base_p;
                 let cum = binomial_p_ge(n_total, n_matched, p);
                 let cum_safe = if cum <= 0.0 { 1e-300 } else { cum };
-                scores[depth - 1] = (-10.0 * cum_safe.log10()).abs();
+                scores[d_idx] = (-10.0 * cum_safe.log10()).abs();
             }
             peptide_site_scores.push(scores);
         }
@@ -248,12 +270,8 @@ impl AScore {
                     let p = (cand.peak_depth as f64) * base_p;
                     let d_idx = cand.peak_depth - 1;
 
-                    let mut matched1 = 0usize;
-                    let mut matched2 = 0usize;
-                    for win in &windows_depth_mz {
-                        matched1 += self.count_matched_mz(&diff_first, &win[d_idx]);
-                        matched2 += self.count_matched_mz(&diff_second, &win[d_idx]);
-                    }
+                    let matched1 = self.count_matched_mz(&diff_first, &depth_peaks[d_idx]);
+                    let matched2 = self.count_matched_mz(&diff_second, &depth_peaks[d_idx]);
                     let mut p_first = binomial_p_ge(n1, matched1, p);
                     let mut p_second = binomial_p_ge(n2, matched2, p);
                     if p_first <= 0.0 {
@@ -301,6 +319,9 @@ impl AScore {
     fn get_sites(&self, seq: &PeptideSequence) -> Vec<usize> {
         let mut sites = Vec::new();
         for (i, &aa) in seq.residues.iter().enumerate() {
+            if seq.residue_mods.get(i).and_then(|m| m.as_ref()).is_some() {
+                continue;
+            }
             if is_phospho_site(aa) || (self.config.add_decoys && is_phospho_decoy_site(aa)) {
                 sites.push(i);
             }
@@ -391,7 +412,12 @@ impl AScore {
     }
 
     fn generate_proforma(&self, seq: &PeptideSequence, ascores: &BTreeMap<usize, f64>) -> String {
-        let mut result = String::with_capacity(seq.len() * 3);
+        let mut result = String::with_capacity(seq.len() * 3 + 16);
+        if let Some(ref nt) = seq.nterm_mod {
+            result.push('[');
+            result.push_str(nt);
+            result.push_str("]-");
+        }
         for (i, &aa) in seq.residues.iter().enumerate() {
             result.push(aa as char);
             if let Some(&ascore) = ascores.get(&i) {
@@ -399,12 +425,26 @@ impl AScore {
                     "Phospho"
                 } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
                     "PhosphoDecoy"
+                } else if let Some(m) = seq.residue_mods.get(i).and_then(|o| o.as_deref()) {
+                    result.push('[');
+                    result.push_str(m);
+                    result.push(']');
+                    continue;
                 } else {
                     continue;
                 };
                 let prob = (1.0 - 10.0f64.powf(-ascore / 10.0)).clamp(0.0, 1.0);
                 result.push_str(&format!("[{mod_name}|score={prob:.4}]"));
+            } else if let Some(m) = seq.residue_mods.get(i).and_then(|o| o.as_deref()) {
+                result.push('[');
+                result.push_str(m);
+                result.push(']');
             }
+        }
+        if let Some(ref ct) = seq.cterm_mod {
+            result.push_str("-[");
+            result.push_str(ct);
+            result.push(']');
         }
         result
     }
@@ -597,8 +637,9 @@ where
             };
 
             let res = scorer.compute(&seq, spec);
+            let orig_canonical = seq.to_proforma_unimod();
             let new_pf = res.localized_sequence.to_proforma_unimod();
-            let relocated = !orig_pf.is_empty() && orig_pf != new_pf;
+            let relocated = orig_canonical != new_pf;
 
             let mut metas = vec![
                 MetaValue::string("search_engine_sequence", orig_openms),

@@ -1,14 +1,16 @@
 //! Streaming PSI `mzIdentML` 1.1.0 writer interoperable with OpenMS `MzIdentMLFile`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use onsite_core::chemistry::{ModDb, PeptideSequence};
 use onsite_core::psm::{ProteinRecord, PsmRecord};
 
-use crate::idxml::{clean_xml_escape, sanitize_float_str, sanitize_xml_float};
+use crate::idxml::{
+    clean_xml_escape, create_xml_temp_file, sanitize_float_str, sanitize_xml_float,
+};
 
 use super::{score_type_to_cv, to_mzid_xsd_type, MzidError, META_HSB_HINT, META_SCORE_TYPE_HINT};
 
@@ -30,6 +32,13 @@ struct PevKey {
     is_decoy: bool,
 }
 
+struct SpectraDataEntry {
+    id: String,
+    location: String,
+    id_format_acc: &'static str,
+    id_format_name: &'static str,
+}
+
 type SearchModKey = (u32, String, i64, char, u8);
 type PeptideEntry = (String, String, Option<PeptideSequence>);
 type CollectedPeptides = (
@@ -45,6 +54,8 @@ struct CollectedMzid {
     search_mods: BTreeSet<SearchModKey>,
     pev_list: Vec<(String, PevKey)>,
     psm_pev_ids: Vec<Vec<String>>,
+    spectra_data: Vec<SpectraDataEntry>,
+    ref_file_to_sdat: HashMap<String, String>,
 }
 
 fn mzid_flank(s: &str) -> &str {
@@ -58,29 +69,52 @@ fn mzid_flank(s: &str) -> &str {
     }
 }
 
-/// Write PSMs and proteins to a PSI `mzIdentML` 1.1.0 file interoperable with OpenMS `MzIdentMLFile`.
+fn detect_spectrum_id_format(spec_id: &str) -> (&'static str, &'static str) {
+    if spec_id.contains("controllerType=") || spec_id.starts_with("scan=") {
+        ("MS:1000768", "Thermo nativeID format")
+    } else if spec_id.starts_with("index=") {
+        ("MS:1000774", "multiple peak list nativeID format")
+    } else {
+        ("MS:1001530", "mzML unique identifier")
+    }
+}
+
+/// Write PSMs and proteins to a PSI `mzIdentML` 1.1.0 file atomically.
 pub fn write_mzid<P: AsRef<Path>>(
     path: P,
     psms: &[PsmRecord],
     proteins: &[ProteinRecord],
 ) -> Result<(), MzidError> {
-    if let Some(parent) = path.as_ref().parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if psms.is_empty() {
+        return Err(MzidError::InvalidMzid(
+            "cannot write empty mzIdentML: at least one SpectrumIdentificationResult is required"
+                .to_string(),
+        ));
     }
-    let file = File::create(path.as_ref())?;
-    let mut w = BufWriter::new(file);
-    let db = ModDb::global();
-    let data = collect_mzid_entities(psms, proteins, db);
+    let dest = path.as_ref();
+    let (tmp_path, file) = create_xml_temp_file(dest)?;
+    let write_res = (|| {
+        let mut w = BufWriter::new(file);
+        let db = ModDb::global();
+        let data = collect_mzid_entities(psms, proteins, db);
 
-    write_mzid_preamble(&mut w)?;
-    write_sequence_collection(&mut w, db, &data)?;
-    write_protocol_sections(&mut w, &data.search_mods)?;
-    write_analysis_data(&mut w, psms, &data)?;
+        write_mzid_preamble(&mut w)?;
+        write_sequence_collection(&mut w, db, &data)?;
+        write_protocol_sections(&mut w, &data)?;
+        write_analysis_data(&mut w, psms, &data)?;
 
-    writeln!(w, "</MzIdentML>")?;
-    w.flush()?;
+        writeln!(w, "</MzIdentML>")?;
+        w.flush()?;
+        Ok::<(), MzidError>(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -92,6 +126,7 @@ fn collect_mzid_entities(
     let (acc_to_dbid, acc_decoy_known, db_seqs) = collect_db_seqs(psms, proteins);
     let (pf_to_pepid, pep_entries, search_mods) = collect_peptides(psms, db);
     let (pev_list, psm_pev_ids) = collect_pevs(psms, &acc_to_dbid, &acc_decoy_known, &pf_to_pepid);
+    let (spectra_data, ref_file_to_sdat) = collect_spectra_data(psms);
 
     CollectedMzid {
         db_seqs,
@@ -100,7 +135,50 @@ fn collect_mzid_entities(
         search_mods,
         pev_list,
         psm_pev_ids,
+        spectra_data,
+        ref_file_to_sdat,
     }
+}
+
+fn collect_spectra_data(psms: &[PsmRecord]) -> (Vec<SpectraDataEntry>, HashMap<String, String>) {
+    let mut ref_file_to_sdat: HashMap<String, String> = HashMap::new();
+    let mut entries: Vec<SpectraDataEntry> = Vec::new();
+
+    for psm in psms {
+        let key = if psm.reference_file_name.trim().is_empty() {
+            "UNKNOWN".to_string()
+        } else {
+            psm.reference_file_name.trim().to_string()
+        };
+        if !ref_file_to_sdat.contains_key(&key) {
+            let id = format!("SDAT_{}", entries.len());
+            let sample_spec_id = if !psm.spectrum_reference.trim().is_empty() {
+                psm.spectrum_reference.trim().to_string()
+            } else if psm.scan >= 0 {
+                format!("scan={}", psm.scan)
+            } else {
+                "index=0".to_string()
+            };
+            let (acc, name) = detect_spectrum_id_format(&sample_spec_id);
+            ref_file_to_sdat.insert(key.clone(), id.clone());
+            entries.push(SpectraDataEntry {
+                id,
+                location: key,
+                id_format_acc: acc,
+                id_format_name: name,
+            });
+        }
+    }
+    if entries.is_empty() {
+        ref_file_to_sdat.insert("UNKNOWN".to_string(), "SDAT_0".to_string());
+        entries.push(SpectraDataEntry {
+            id: "SDAT_0".to_string(),
+            location: "UNKNOWN".to_string(),
+            id_format_acc: "MS:1001530",
+            id_format_name: "mzML unique identifier",
+        });
+    }
+    (entries, ref_file_to_sdat)
 }
 
 fn collect_db_seqs(
@@ -193,7 +271,7 @@ fn register_search_mod(
 
 fn collect_peptides(psms: &[PsmRecord], db: &ModDb) -> CollectedPeptides {
     let mut pf_to_pepid: HashMap<String, String> = HashMap::new();
-    let mut pep_entries: Vec<(String, String, Option<PeptideSequence>)> = Vec::new();
+    let mut pep_entries: Vec<PeptideEntry> = Vec::new();
     let mut search_mods: BTreeSet<SearchModKey> = BTreeSet::new();
 
     for psm in psms {
@@ -401,16 +479,19 @@ fn write_sequence_collection<W: Write>(
     Ok(())
 }
 
-fn write_protocol_sections<W: Write>(
-    w: &mut W,
-    search_mods: &BTreeSet<SearchModKey>,
-) -> Result<(), MzidError> {
+fn write_protocol_sections<W: Write>(w: &mut W, data: &CollectedMzid) -> Result<(), MzidError> {
     writeln!(w, "<AnalysisCollection>")?;
     writeln!(
         w,
         "\t<SpectrumIdentification id=\"SI_1\" spectrumIdentificationProtocol_ref=\"SIP_1\" spectrumIdentificationList_ref=\"SIL_1\">"
     )?;
-    writeln!(w, "\t\t<InputSpectra spectraData_ref=\"SDAT_0\"/>")?;
+    for sd in &data.spectra_data {
+        writeln!(
+            w,
+            "\t\t<InputSpectra spectraData_ref=\"{}\"/>",
+            clean_xml_escape(&sd.id)
+        )?;
+    }
     writeln!(w, "\t\t<SearchDatabaseRef searchDatabase_ref=\"SDB_0\"/>")?;
     writeln!(w, "\t</SpectrumIdentification>")?;
     writeln!(w, "</AnalysisCollection>")?;
@@ -426,9 +507,9 @@ fn write_protocol_sections<W: Write>(
         "\t\t\t<cvParam accession=\"MS:1001083\" cvRef=\"PSI-MS\" name=\"ms-ms search\"/>"
     )?;
     writeln!(w, "\t\t</SearchType>")?;
-    if !search_mods.is_empty() {
+    if !data.search_mods.is_empty() {
         writeln!(w, "\t\t<ModificationParams>")?;
-        for (u, name, mass_micro, res, term_kind) in search_mods {
+        for (u, name, mass_micro, res, term_kind) in &data.search_mods {
             let delta = sanitize_xml_float((*mass_micro as f64) / 1e6);
             writeln!(
                 w,
@@ -500,29 +581,38 @@ fn write_analysis_data<W: Write>(
         "\t\t\t<DatabaseName><userParam name=\"database\"/></DatabaseName>"
     )?;
     writeln!(w, "\t\t</SearchDatabase>")?;
-    writeln!(w, "\t\t<SpectraData location=\"UNKNOWN\" id=\"SDAT_0\">")?;
-    writeln!(w, "\t\t\t<FileFormat>")?;
-    writeln!(
-        w,
-        "\t\t\t\t<cvParam accession=\"MS:1000584\" cvRef=\"PSI-MS\" name=\"mzML format\"/>"
-    )?;
-    writeln!(w, "\t\t\t</FileFormat>")?;
-    writeln!(w, "\t\t\t<SpectrumIDFormat>")?;
-    writeln!(
-        w,
-        "\t\t\t\t<cvParam accession=\"MS:1001530\" cvRef=\"PSI-MS\" name=\"mzML unique identifier\"/>"
-    )?;
-    writeln!(w, "\t\t\t</SpectrumIDFormat>")?;
-    writeln!(w, "\t\t</SpectraData>")?;
+    for sd in &data.spectra_data {
+        writeln!(
+            w,
+            "\t\t<SpectraData location=\"{}\" id=\"{}\">",
+            clean_xml_escape(&sd.location),
+            clean_xml_escape(&sd.id)
+        )?;
+        writeln!(w, "\t\t\t<FileFormat>")?;
+        writeln!(
+            w,
+            "\t\t\t\t<cvParam accession=\"MS:1000584\" cvRef=\"PSI-MS\" name=\"mzML format\"/>"
+        )?;
+        writeln!(w, "\t\t\t</FileFormat>")?;
+        writeln!(w, "\t\t\t<SpectrumIDFormat>")?;
+        writeln!(
+            w,
+            "\t\t\t\t<cvParam accession=\"{}\" cvRef=\"PSI-MS\" name=\"{}\"/>",
+            sd.id_format_acc, sd.id_format_name
+        )?;
+        writeln!(w, "\t\t\t</SpectrumIDFormat>")?;
+        writeln!(w, "\t\t</SpectraData>")?;
+    }
     writeln!(w, "\t</Inputs>")?;
     writeln!(w, "\t<AnalysisData>")?;
     writeln!(w, "\t\t<SpectrumIdentificationList id=\"SIL_1\">")?;
 
-    let mut groups: BTreeMap<(&str, i32), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, i32), Vec<usize>> = BTreeMap::new();
     for (idx, psm) in psms.iter().enumerate() {
         groups
             .entry((
                 psm.run_identifier.as_str(),
+                psm.reference_file_name.as_str(),
                 psm.peptide_identification_index,
             ))
             .or_default()
@@ -533,6 +623,16 @@ fn write_analysis_data<W: Write>(
     for (sir_counter, (_key, mut idxs)) in groups.into_iter().enumerate() {
         idxs.sort_by_key(|&i| psms[i].hit_index);
         let first = &psms[idxs[0]];
+        let ref_key = if first.reference_file_name.trim().is_empty() {
+            "UNKNOWN"
+        } else {
+            first.reference_file_name.trim()
+        };
+        let sdat_ref = data
+            .ref_file_to_sdat
+            .get(ref_key)
+            .map(String::as_str)
+            .unwrap_or("SDAT_0");
         let spec_id = if !first.spectrum_reference.trim().is_empty() {
             first.spectrum_reference.trim().to_string()
         } else if first.scan >= 0 {
@@ -543,18 +643,24 @@ fn write_analysis_data<W: Write>(
 
         writeln!(
             w,
-            "\t\t\t<SpectrumIdentificationResult spectraData_ref=\"SDAT_0\" spectrumID=\"{}\" id=\"SIR_{}\">",
+            "\t\t\t<SpectrumIdentificationResult spectraData_ref=\"{}\" spectrumID=\"{}\" id=\"SIR_{}\">",
+            clean_xml_escape(sdat_ref),
             clean_xml_escape(&spec_id),
             sir_counter,
         )?;
 
         for (rank0, &i) in idxs.iter().enumerate() {
+            let rank = psms[i]
+                .search_rank
+                .filter(|&r| r > 0)
+                .map(|r| r as usize)
+                .unwrap_or(rank0 + 1);
             write_sii_item(
                 w,
                 &psms[i],
                 &data.pf_to_pepid[&psms[i].peptidoform],
                 &data.psm_pev_ids[i],
-                rank0 + 1,
+                rank,
                 sii_counter,
             )?;
             sii_counter += 1;
@@ -600,6 +706,11 @@ fn write_sii_item<W: Write>(
         calc_mz
     });
     let safe_score = sanitize_xml_float(psm.score);
+    let charge_out = if psm.precursor_charge == 0 {
+        1
+    } else {
+        psm.precursor_charge
+    };
 
     writeln!(
         w,
@@ -608,7 +719,7 @@ fn write_sii_item<W: Write>(
         clean_xml_escape(pep_id),
         calc_mz,
         exp_mz,
-        psm.precursor_charge.max(1),
+        charge_out,
         sii_counter,
     )?;
 
@@ -632,16 +743,35 @@ fn write_sii_item<W: Write>(
         cv_acc, cv_name, safe_score
     )?;
 
-    if cv_acc == "MS:1001143" && st != "PSM-level search engine specific statistic" {
+    let mut emitted_cv_accs: HashSet<&str> = HashSet::new();
+    emitted_cv_accs.insert(cv_acc);
+    for add in &psm.additional_scores {
+        if !add.score_value.is_finite() {
+            continue;
+        }
+        let (acc, name) = score_type_to_cv(&add.score_name);
+        if acc != "MS:1001143" && emitted_cv_accs.insert(acc) {
+            writeln!(
+                w,
+                "\t\t\t\t\t<cvParam accession=\"{}\" cvRef=\"PSI-MS\" name=\"{}\" value=\"{}\"/>",
+                acc, name, add.score_value
+            )?;
+        }
+    }
+
+    let need_primary_hint = (cv_acc == "MS:1001143"
+        && st != "PSM-level search engine specific statistic")
+        || emitted_cv_accs.len() > 1;
+    if need_primary_hint {
         writeln!(
             w,
-            "\t\t\t\t\t<userParam name=\"{}\" unitName=\"xsd:string\" value=\"{}\"/>",
+            "\t\t\t\t\t<userParam name=\"{}\" type=\"xsd:string\" value=\"{}\"/>",
             META_SCORE_TYPE_HINT,
             clean_xml_escape(st)
         )?;
         writeln!(
             w,
-            "\t\t\t\t\t<userParam name=\"{}\" unitName=\"xsd:string\" value=\"{}\"/>",
+            "\t\t\t\t\t<userParam name=\"{}\" type=\"xsd:string\" value=\"{}\"/>",
             META_HSB_HINT,
             if psm.higher_score_better {
                 "true"
@@ -655,15 +785,29 @@ fn write_sii_item<W: Write>(
     if st != "score" {
         writeln!(
             w,
-            "\t\t\t\t\t<userParam name=\"{}\" unitName=\"xsd:double\" value=\"{}\"/>",
+            "\t\t\t\t\t<userParam name=\"{}\" type=\"xsd:double\" value=\"{}\"/>",
             clean_xml_escape(st),
             safe_score
         )?;
         written_names.insert(st);
     }
+    if psm.posterior_error_probability.is_finite()
+        && cv_acc != "MS:1001493"
+        && !psm
+            .psm_metavalues
+            .iter()
+            .any(|m| m.name == "percolator_pep")
+    {
+        writeln!(
+            w,
+            "\t\t\t\t\t<userParam name=\"percolator_pep\" type=\"xsd:double\" value=\"{}\"/>",
+            psm.posterior_error_probability
+        )?;
+        written_names.insert("percolator_pep");
+    }
     writeln!(
         w,
-        "\t\t\t\t\t<userParam name=\"target_decoy\" unitName=\"xsd:string\" value=\"{}\"/>",
+        "\t\t\t\t\t<userParam name=\"target_decoy\" type=\"xsd:string\" value=\"{}\"/>",
         if psm.is_decoy { "decoy" } else { "target" }
     )?;
     written_names.insert("target_decoy");
@@ -676,7 +820,7 @@ fn write_sii_item<W: Write>(
     }
     for (idx_m, mv) in psm.psm_metavalues.iter().enumerate() {
         if mv.name.is_empty()
-            || mv.name == cv_acc
+            || emitted_cv_accs.contains(mv.name.as_str())
             || mv.name == META_SCORE_TYPE_HINT
             || mv.name == META_HSB_HINT
             || written_names.contains(mv.name.as_str())
@@ -692,7 +836,7 @@ fn write_sii_item<W: Write>(
         };
         writeln!(
             w,
-            "\t\t\t\t\t<userParam name=\"{}\" unitName=\"{}\" value=\"{}\"/>",
+            "\t\t\t\t\t<userParam name=\"{}\" type=\"{}\" value=\"{}\"/>",
             clean_xml_escape(&mv.name),
             xsd,
             clean_xml_escape(&val_str),

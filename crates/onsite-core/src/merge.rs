@@ -82,7 +82,7 @@ pub fn merge_algorithm_results(
             }
             let k = (sr.to_string(), p.hit_index);
             m.entry(k)
-                .and_modify(|slot| *slot = None) // ambiguous duplicate -> do not use loose fallback
+                .and_modify(|slot| *slot = None)
                 .or_insert(Some(i));
         }
         m
@@ -106,16 +106,41 @@ pub fn merge_algorithm_results(
         let key = make_join_key(l_rec, pos);
         let loose_key = (l_rec.spectrum_reference.trim().to_string(), l_rec.hit_index);
 
+        let loose_compatible = |cand: &PsmRecord| -> bool {
+            let run_ok = l_rec.run_identifier.is_empty()
+                || cand.run_identifier.is_empty()
+                || l_rec.run_identifier == cand.run_identifier;
+            let file_ok = l_rec.reference_file_name.is_empty()
+                || cand.reference_file_name.is_empty()
+                || l_rec.reference_file_name == cand.reference_file_name;
+            let pid_ok = l_rec.peptide_identification_index == cand.peptide_identification_index;
+            run_ok && file_ok && pid_ok
+        };
+
         let a_opt = a_map
             .get(&key)
             .copied()
-            .or_else(|| a_loose.get(&loose_key).copied().flatten())
-            .map(|i| &ascore_psms[i]);
+            .map(|i| &ascore_psms[i])
+            .or_else(|| {
+                a_loose
+                    .get(&loose_key)
+                    .copied()
+                    .flatten()
+                    .map(|i| &ascore_psms[i])
+                    .filter(|c| loose_compatible(c))
+            });
         let p_opt = p_map
             .get(&key)
             .copied()
-            .or_else(|| p_loose.get(&loose_key).copied().flatten())
-            .map(|i| &phosphors_psms[i]);
+            .map(|i| &phosphors_psms[i])
+            .or_else(|| {
+                p_loose
+                    .get(&loose_key)
+                    .copied()
+                    .flatten()
+                    .map(|i| &phosphors_psms[i])
+                    .filter(|c| loose_compatible(c))
+            });
 
         let mut merged = l_rec.clone();
         merged.score_type = "onsite_combined_score".to_string();

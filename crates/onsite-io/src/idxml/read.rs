@@ -110,9 +110,14 @@ impl ReadState {
         self.current_run_id = if self.seen_run_ids.insert(base.clone()) {
             base
         } else {
-            let disambig = format!("{base}_run{}", self.run_index);
-            self.seen_run_ids.insert(disambig.clone());
-            disambig
+            let mut suffix = self.run_index;
+            loop {
+                let candidate = format!("{base}_run{suffix}");
+                if self.seen_run_ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+                suffix += 1;
+            }
         };
     }
 
@@ -219,6 +224,7 @@ impl ReadState {
                 score_type: pid.score_type.clone(),
                 higher_score_better: pid.higher_score_better,
                 hit_index: hit_idx as i32,
+                search_rank: None,
                 peptide_identification_index: self.pid_idx,
                 psm_metavalues: hit.metavalues,
                 spectrum_metavalues: pid.spectrum_metavalues.clone(),
@@ -289,80 +295,97 @@ pub fn read_idxml<P: AsRef<Path>>(
 
     let file = File::open(path_ref)?;
     let mut reader = Reader::from_reader(BufReader::new(file));
-    reader.trim_text(true);
+    reader.config_mut().trim_text(true);
 
     let mut buf = Vec::with_capacity(8 * 1024);
     let mut state = ReadState::new(reference_file_name);
+    let mut open_depth: usize = 0;
+    let mut saw_root_close = false;
 
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf)? {
-            Event::Start(ref e) => match e.local_name().as_ref() {
-                b"IdXML" => state.saw_root = true,
-                b"IdentificationRun" => state.start_identification_run(e),
-                b"ProteinHit" => state.in_protein_hit = Some(state.parse_protein_hit(e)),
-                b"PeptideIdentification" => {
-                    state.current_pid = Some(PendingPeptideId {
-                        score_type: attr_str(e, b"score_type").unwrap_or_default(),
-                        higher_score_better: attr_str(e, b"higher_score_better")
-                            .map(|s| parse_bool(&s, true))
-                            .unwrap_or(true),
-                        rt: attr_str(e, b"RT")
-                            .and_then(|s| s.parse::<f64>().ok())
-                            .filter(|v| *v > -1e30 && v.is_finite())
-                            .unwrap_or(f64::NAN),
-                        observed_mz: attr_str(e, b"MZ")
-                            .and_then(|s| s.parse::<f64>().ok())
-                            .filter(|v| *v > -1e30 && v.is_finite())
-                            .unwrap_or(f64::NAN),
-                        spectrum_reference: attr_str(e, b"spectrum_reference").unwrap_or_default(),
-                        spectrum_metavalues: Vec::new(),
-                        hits: Vec::new(),
-                    });
+            Event::Start(ref e) => {
+                open_depth += 1;
+                match e.local_name().as_ref() {
+                    "IdXML" => state.saw_root = true,
+                    "IdentificationRun" => state.start_identification_run(e),
+                    "ProteinHit" => state.in_protein_hit = Some(state.parse_protein_hit(e)),
+                    "PeptideIdentification" => {
+                        state.current_pid = Some(PendingPeptideId {
+                            score_type: attr_str(e, b"score_type").unwrap_or_default(),
+                            higher_score_better: attr_str(e, b"higher_score_better")
+                                .map(|s| parse_bool(&s, true))
+                                .unwrap_or(true),
+                            rt: attr_str(e, b"RT")
+                                .and_then(|s| s.parse::<f64>().ok())
+                                .filter(|v| *v > -1e30 && v.is_finite())
+                                .unwrap_or(f64::NAN),
+                            observed_mz: attr_str(e, b"MZ")
+                                .and_then(|s| s.parse::<f64>().ok())
+                                .filter(|v| *v > -1e30 && v.is_finite())
+                                .unwrap_or(f64::NAN),
+                            spectrum_reference: attr_str(e, b"spectrum_reference")
+                                .unwrap_or_default(),
+                            spectrum_metavalues: Vec::new(),
+                            hits: Vec::new(),
+                        });
+                    }
+                    "PeptideHit" => state.current_hit = Some(ReadState::parse_peptide_hit(e)),
+                    "UserParam" => state.handle_user_param(e),
+                    _ => {}
                 }
-                b"PeptideHit" => state.current_hit = Some(ReadState::parse_peptide_hit(e)),
-                b"UserParam" => state.handle_user_param(e),
-                _ => {}
-            },
+            }
             Event::Empty(ref e) => match e.local_name().as_ref() {
-                b"IdXML" => state.saw_root = true,
-                b"ProteinHit" => {
+                "IdXML" => {
+                    state.saw_root = true;
+                    saw_root_close = true;
+                }
+                "ProteinHit" => {
                     let prot = state.parse_protein_hit(e);
                     if !prot.accession.is_empty() {
                         state.proteins.push(prot);
                     }
                 }
-                b"PeptideHit" => {
+                "PeptideHit" => {
                     let hit = ReadState::parse_peptide_hit(e);
                     if let Some(pid) = state.current_pid.as_mut() {
                         pid.hits.push(hit);
                     }
                 }
-                b"UserParam" => state.handle_user_param(e),
+                "UserParam" => state.handle_user_param(e),
                 _ => {}
             },
-            Event::End(ref e) => match e.local_name().as_ref() {
-                b"ProteinHit" => {
-                    if let Some(prot) = state.in_protein_hit.take() {
-                        if !prot.accession.is_empty() {
-                            state.proteins.push(prot);
+            Event::End(ref e) => {
+                open_depth = open_depth.saturating_sub(1);
+                match e.local_name().as_ref() {
+                    "IdXML" => {
+                        if open_depth == 0 {
+                            saw_root_close = true;
                         }
                     }
-                }
-                b"PeptideHit" => {
-                    if let Some(hit) = state.current_hit.take() {
-                        if let Some(pid) = state.current_pid.as_mut() {
-                            pid.hits.push(hit);
+                    "ProteinHit" => {
+                        if let Some(prot) = state.in_protein_hit.take() {
+                            if !prot.accession.is_empty() {
+                                state.proteins.push(prot);
+                            }
                         }
                     }
-                }
-                b"PeptideIdentification" => {
-                    if let Some(pid) = state.current_pid.take() {
-                        state.finish_peptide_id(pid);
+                    "PeptideHit" => {
+                        if let Some(hit) = state.current_hit.take() {
+                            if let Some(pid) = state.current_pid.as_mut() {
+                                pid.hits.push(hit);
+                            }
+                        }
                     }
+                    "PeptideIdentification" => {
+                        if let Some(pid) = state.current_pid.take() {
+                            state.finish_peptide_id(pid);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -373,7 +396,11 @@ pub fn read_idxml<P: AsRef<Path>>(
             "missing <IdXML> root element".to_string(),
         ));
     }
-    if state.in_protein_hit.is_some() || state.current_pid.is_some() || state.current_hit.is_some()
+    if !saw_root_close
+        || open_depth != 0
+        || state.in_protein_hit.is_some()
+        || state.current_pid.is_some()
+        || state.current_hit.is_some()
     {
         return Err(IdXmlError::InvalidIdXml(
             "unexpected EOF inside unclosed XML element".to_string(),

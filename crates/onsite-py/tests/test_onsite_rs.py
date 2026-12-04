@@ -47,6 +47,34 @@ def test_in_memory_ascore_and_phosphors():
     assert p_res["site_probabilities"][10] > 95.0
 
 
+def test_in_memory_scoring_against_independent_reference_mz():
+    # Independently calculated monoisotopic b/y +1 ion m/z values for ASAT[UNIMOD:21]K
+    # using IUPAC monoisotopic residue masses (A=71.037114, S=87.032028, T=101.047678,
+    # K=128.094963, Phospho=79.966331, H2O=18.010565, H+=1.007276).
+    expected_mzs = [
+        72.044390,   # b1+ (A)
+        147.112804,  # y1+ (K)
+        159.076419,  # b2+ (AS) - site-determining for T4 over S2
+        230.113532,  # b3+ (ASA) - site-determining for T4 over S2
+        328.126813,  # y2+ (T[Phospho]K) - site-determining for T4 over S2
+        399.163927,  # y3+ (AT[Phospho]K) - site-determining for T4 over S2
+        411.127541,  # b4+ (ASAT[Phospho])
+        486.195955,  # y4+ (SAT[Phospho]K)
+    ]
+    intensities = [1000.0] * len(expected_mzs)
+
+    a_res = onsite_rs.score_ascore("AS[UNIMOD:21]ATK", 2, expected_mzs, intensities)
+    assert a_res["scored"] is True
+    assert a_res["localized_peptidoform"] == "ASAT[UNIMOD:21]K"
+    assert a_res["best_ascore"] > 20.0
+    assert 4 in a_res["site_scores"]
+
+    p_res = onsite_rs.score_phosphors("AS[UNIMOD:21]ATK", 2, expected_mzs, intensities)
+    assert p_res["scored"] is True
+    assert p_res["localized_peptidoform"] == "ASAT[UNIMOD:21]K"
+    assert p_res["site_probabilities"][4] > 95.0
+
+
 def test_detect_format():
     assert onsite_rs.detect_format("sample.idparquet") == "idparquet"
     assert onsite_rs.detect_format("sample.idXML") == "idxml"

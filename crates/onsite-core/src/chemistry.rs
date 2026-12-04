@@ -42,34 +42,40 @@ pub enum ChemistryError {
     UnknownModification(String),
 }
 
+const RESIDUE_MASSES: [Option<f64>; 26] = [
+    Some(71.0371141595),
+    None,
+    Some(103.0091848895),
+    Some(115.0269441595),
+    Some(129.0425942233),
+    Some(147.0684142871),
+    Some(57.0214640957),
+    Some(137.0589122233),
+    Some(113.0840643509),
+    None,
+    Some(128.0949633828),
+    Some(113.0840643509),
+    Some(131.0404850171),
+    Some(114.0429281914),
+    Some(237.1477276061),
+    Some(97.0527642233),
+    Some(128.0585782552),
+    Some(156.1011113828),
+    Some(87.0320291595),
+    Some(101.0476792233),
+    Some(150.9536354595),
+    Some(99.0684142871),
+    Some(186.0793133190),
+    None,
+    Some(163.0633292871),
+    None,
+];
+
 /// Monoisotopic internal residue mass matching OpenMS `Residue::Internal`.
 #[inline]
 pub fn residue_internal_mass(aa: u8) -> Option<f64> {
-    match aa.to_ascii_uppercase() {
-        b'A' => Some(71.0371141595),
-        b'C' => Some(103.0091848895),
-        b'D' => Some(115.0269441595),
-        b'E' => Some(129.0425942233),
-        b'F' => Some(147.0684142871),
-        b'G' => Some(57.0214640957),
-        b'H' => Some(137.0589122233),
-        b'I' => Some(113.0840643509),
-        b'K' => Some(128.0949633828),
-        b'L' => Some(113.0840643509),
-        b'M' => Some(131.0404850171),
-        b'N' => Some(114.0429281914),
-        b'P' => Some(97.0527642233),
-        b'Q' => Some(128.0585782552),
-        b'R' => Some(156.1011113828),
-        b'S' => Some(87.0320291595),
-        b'T' => Some(101.0476792233),
-        b'V' => Some(99.0684142871),
-        b'W' => Some(186.0793133190),
-        b'Y' => Some(163.0633292871),
-        b'U' => Some(150.9536354595),
-        b'O' => Some(237.1477276061),
-        _ => None,
-    }
+    let idx = aa.to_ascii_uppercase().checked_sub(b'A')? as usize;
+    *RESIDUE_MASSES.get(idx)?
 }
 
 /// Unmodified residue neutral losses matching OpenMS `Residue::getLossFormulas()`.
@@ -610,13 +616,28 @@ impl PeptideSequence {
                 i += 1;
                 if i < n && chars[i] == '(' {
                     let (tag, next) = parse_paren_tag(&chars, i)?;
+                    if next != n {
+                        return Err(ChemistryError::InvalidSyntax(format!(
+                            "C-terminal modification must appear at end of '{input}'"
+                        )));
+                    }
                     cterm_mod = Some(canonical_mod_short_name(&tag, None));
                     i = next;
+                } else {
+                    return Err(ChemistryError::InvalidSyntax(format!(
+                        "unexpected '.' at pos {} in '{input}'",
+                        i - 1
+                    )));
                 }
                 continue;
             }
             if c == '-' && i + 1 < n && chars[i + 1] == '(' {
                 let (tag, next) = parse_paren_tag(&chars, i + 1)?;
+                if next != n {
+                    return Err(ChemistryError::InvalidSyntax(format!(
+                        "C-terminal modification must appear at end of '{input}'"
+                    )));
+                }
                 cterm_mod = Some(canonical_mod_short_name(&tag, None));
                 i = next;
                 continue;
@@ -675,7 +696,7 @@ impl PeptideSequence {
         }
         for (idx, &aa) in self.residues.iter().enumerate() {
             out.push(aa as char);
-            if let Some(ref m) = self.residue_mods[idx] {
+            if let Some(m) = self.residue_mods.get(idx).and_then(|o| o.as_deref()) {
                 out.push('(');
                 out.push_str(m);
                 out.push(')');
@@ -705,7 +726,7 @@ impl PeptideSequence {
         }
         for (idx, &aa) in self.residues.iter().enumerate() {
             out.push(aa as char);
-            if let Some(ref m) = self.residue_mods[idx] {
+            if let Some(m) = self.residue_mods.get(idx).and_then(|o| o.as_deref()) {
                 out.push('[');
                 out.push_str(&map_tag(m));
                 out.push(']');
@@ -721,6 +742,13 @@ impl PeptideSequence {
 
     /// Monoisotopic full neutral mass plus `charge` protons (matches OpenMS `getMonoWeight(Full, charge)`).
     pub fn mono_weight_full(&self, charge: i32) -> Result<f64, ChemistryError> {
+        if self.residue_mods.len() != self.residues.len() {
+            return Err(ChemistryError::InvalidSyntax(format!(
+                "residue_mods length ({}) does not match residues length ({})",
+                self.residue_mods.len(),
+                self.residues.len()
+            )));
+        }
         let db = ModDb::global();
         let mut mass = WATER_MASS + (charge as f64) * PROTON_MASS;
         if let Some(ref m) = self.nterm_mod {
@@ -805,7 +833,12 @@ impl PeptideSequence {
 
         let mut order: Vec<String> = Vec::new();
         let mut grouped: HashMap<String, Vec<ModPosition>> = HashMap::new();
-        for (idx, m_opt) in self.residue_mods.iter().enumerate() {
+        for (idx, m_opt) in self
+            .residue_mods
+            .iter()
+            .take(self.residues.len())
+            .enumerate()
+        {
             if let Some(ref m) = m_opt {
                 if let Some(acc) = db.openms_name_to_unimod(m) {
                     let acc_str = acc.to_string();
@@ -820,6 +853,20 @@ impl PeptideSequence {
                         scores: score,
                     });
                 }
+            }
+        }
+
+        if let Some(ref m) = self.cterm_mod {
+            if let Some(acc) = db.openms_name_to_unimod(m) {
+                let acc_str = acc.to_string();
+                if !grouped.contains_key(&acc_str) {
+                    order.push(acc_str.clone());
+                }
+                let pos_cterm = self.residues.len() + 1;
+                grouped.entry(acc_str).or_default().push(ModPosition {
+                    position: format!("C-term.{pos_cterm}"),
+                    scores: None,
+                });
             }
         }
 

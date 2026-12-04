@@ -402,24 +402,25 @@ impl LucXorModel {
                 .par_iter()
                 .map(|sample| collect_training_peaks(sample, config))
                 .collect();
+            let contributors = per_psm_peaks.iter().filter(|v| !v.is_empty()).count();
+            if contributors < config.min_num_psms_model {
+                return Err(format!(
+                    "Insufficient usable PSMs with training peaks for model training (need at least {}, actual {})",
+                    config.min_num_psms_model, contributors
+                ));
+            }
             let total_peaks: usize = per_psm_peaks.iter().map(|v| v.len()).sum();
             let mut all_peaks = Vec::with_capacity(total_peaks);
             for mut v in per_psm_peaks {
                 all_peaks.append(&mut v);
             }
             let model = match config.fragment_method {
-                FragmentMethod::Cid => ChargeModel::Cid(CidChargeModel::fit(
-                    0,
-                    valid_samples.len(),
-                    &all_peaks,
-                    &mut rng,
-                )),
-                FragmentMethod::Hcd => ChargeModel::Hcd(HcdChargeModel::fit(
-                    0,
-                    valid_samples.len(),
-                    &all_peaks,
-                    &mut rng,
-                )),
+                FragmentMethod::Cid => {
+                    ChargeModel::Cid(CidChargeModel::fit(0, contributors, &all_peaks, &mut rng))
+                }
+                FragmentMethod::Hcd => {
+                    ChargeModel::Hcd(HcdChargeModel::fit(0, contributors, &all_peaks, &mut rng))
+                }
             };
             return Ok(Self {
                 method: config.fragment_method,
@@ -447,6 +448,10 @@ impl LucXorModel {
                 .map(|sample| collect_training_peaks(sample, config))
                 .collect();
 
+            let contributors = per_psm_peaks.iter().filter(|v| !v.is_empty()).count();
+            if contributors < config.min_num_psms_model {
+                continue;
+            }
             let total_peaks: usize = per_psm_peaks.iter().map(|v| v.len()).sum();
             let mut all_peaks = Vec::with_capacity(total_peaks);
             for mut v in per_psm_peaks {
@@ -456,18 +461,25 @@ impl LucXorModel {
             let model = match config.fragment_method {
                 FragmentMethod::Cid => ChargeModel::Cid(CidChargeModel::fit(
                     charge,
-                    group.len(),
+                    contributors,
                     &all_peaks,
                     &mut rng,
                 )),
                 FragmentMethod::Hcd => ChargeModel::Hcd(HcdChargeModel::fit(
                     charge,
-                    group.len(),
+                    contributors,
                     &all_peaks,
                     &mut rng,
                 )),
             };
             charge_models.insert(charge, model);
+        }
+
+        if charge_models.is_empty() {
+            return Err(format!(
+                "No charge states have sufficient usable PSMs with peaks for modeling (minimum {} per charge required)",
+                config.min_num_psms_model
+            ));
         }
 
         Ok(Self {

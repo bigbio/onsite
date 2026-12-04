@@ -77,16 +77,19 @@ pub fn detect_output_format<P: AsRef<Path>>(path: P) -> Result<IdFormat, IdIoErr
             p.display()
         )));
     }
-    match detect_format(p) {
-        Ok(fmt) => Ok(fmt),
-        Err(e) => {
-            if Path::new(trimmed).extension().is_none() {
-                Ok(IdFormat::IdParquet)
-            } else {
-                Err(e)
-            }
-        }
+    if lower.ends_with(".idparquet") || (p.is_dir() && p.join("psms.parquet").is_file()) {
+        return Ok(IdFormat::IdParquet);
     }
+    if lower.ends_with(".mzid") || lower.ends_with(".mzidentml") {
+        return Ok(IdFormat::MzIdentMl);
+    }
+    if lower.ends_with(".idxml") {
+        return Ok(IdFormat::IdXml);
+    }
+    if Path::new(trimmed).extension().is_none() {
+        return Ok(IdFormat::IdParquet);
+    }
+    Err(IdIoError::UnknownFormat(p.display().to_string()))
 }
 
 /// Unified in-memory dataset loaded from `idParquet`, `idXML`, or `mzIdentML`.

@@ -1,7 +1,7 @@
 //! Streaming OpenMS `idXML` 1.5 writer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -9,8 +9,8 @@ use onsite_core::chemistry::{unimod_to_openms_notation, PeptideSequence};
 use onsite_core::psm::{ProteinRecord, PsmRecord};
 
 use super::{
-    clean_xml_escape, sanitize_flank_token, sanitize_float_str, sanitize_xml_float,
-    to_idxml_param_type, IdXmlError,
+    clean_xml_escape, create_xml_temp_file, sanitize_flank_token, sanitize_float_str,
+    sanitize_xml_float, to_idxml_param_type, IdXmlError,
 };
 
 struct ProteinHitEntry {
@@ -21,61 +21,168 @@ struct ProteinHitEntry {
     is_decoy: bool,
 }
 
-/// Write PSMs and proteins to an OpenMS-compatible `IdXML` 1.5 file.
+/// Write PSMs and proteins to an OpenMS-compatible `IdXML` 1.5 file atomically.
 pub fn write_idxml<P: AsRef<Path>>(
     path: P,
     psms: &[PsmRecord],
     proteins: &[ProteinRecord],
 ) -> Result<(), IdXmlError> {
-    if let Some(parent) = path.as_ref().parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
+    let dest = path.as_ref();
+    let (tmp_path, file) = create_xml_temp_file(dest)?;
+    let write_res = (|| {
+        let mut w = BufWriter::new(file);
+        write_idxml_body(&mut w, psms, proteins)?;
+        w.flush()?;
+        Ok::<(), IdXmlError>(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn write_idxml_body<W: Write>(
+    w: &mut W,
+    psms: &[PsmRecord],
+    proteins: &[ProteinRecord],
+) -> Result<(), IdXmlError> {
+    let mut run_order: Vec<String> = Vec::new();
+    let mut run_seen: HashSet<String> = HashSet::new();
+    let mut psms_by_run: HashMap<String, Vec<&PsmRecord>> = HashMap::new();
+    let mut prots_by_run: HashMap<String, Vec<&ProteinRecord>> = HashMap::new();
+
+    for p in proteins {
+        let rid = if p.run_identifier.is_empty() {
+            "SP_0".to_string()
+        } else {
+            p.run_identifier.clone()
+        };
+        if run_seen.insert(rid.clone()) {
+            run_order.push(rid.clone());
         }
+        prots_by_run.entry(rid).or_default().push(p);
     }
-    let file = File::create(path.as_ref())?;
-    let mut w = BufWriter::new(file);
-
-    let main_score_type = psms
-        .iter()
-        .find(|p| !p.score_type.is_empty())
-        .map(|p| p.score_type.as_str())
-        .unwrap_or("score");
-    let main_hsb = psms.first().map(|p| p.higher_score_better).unwrap_or(false);
-    let (acc_to_id, prot_list) = collect_unique_proteins(psms, proteins);
-
-    write_header(&mut w, main_score_type, main_hsb, &prot_list)?;
-
-    let mut groups: BTreeMap<(&str, i32), Vec<&PsmRecord>> = BTreeMap::new();
     for psm in psms {
-        groups
-            .entry((
-                psm.run_identifier.as_str(),
-                psm.peptide_identification_index,
-            ))
-            .or_default()
-            .push(psm);
+        let rid = if psm.run_identifier.is_empty() {
+            "SP_0".to_string()
+        } else {
+            psm.run_identifier.clone()
+        };
+        if run_seen.insert(rid.clone()) {
+            run_order.push(rid.clone());
+        }
+        psms_by_run.entry(rid).or_default().push(psm);
+    }
+    if run_order.is_empty() {
+        run_order.push("SP_0".to_string());
     }
 
-    for (_key, mut hits) in groups {
-        hits.sort_by_key(|h| h.hit_index);
-        write_peptide_identification(&mut w, &hits, &acc_to_id)?;
+    writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    writeln!(
+        w,
+        r#"<?xml-stylesheet type="text/xsl" href="https://www.openms.de/xml-stylesheet/IdXML.xsl" ?>"#
+    )?;
+    writeln!(
+        w,
+        r#"<IdXML version="1.5" xsi:noNamespaceSchemaLocation="https://www.openms.de/xml-schema/IdXML_1_5.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
+    )?;
+
+    let mut sp_ids: Vec<(String, String)> = Vec::with_capacity(run_order.len());
+    let mut used_sp_ids: HashSet<String> = HashSet::new();
+    for (idx, rid) in run_order.iter().enumerate() {
+        let base_sp = if !rid.is_empty()
+            && rid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && rid.as_bytes()[0].is_ascii_alphabetic()
+        {
+            rid.clone()
+        } else {
+            format!("SP_{idx}")
+        };
+        let sp_id = if used_sp_ids.insert(base_sp.clone()) {
+            base_sp
+        } else {
+            let mut n = idx;
+            loop {
+                let cand = format!("SP_{n}");
+                if used_sp_ids.insert(cand.clone()) {
+                    break cand;
+                }
+                n += 1;
+            }
+        };
+        writeln!(
+            w,
+            "\t<SearchParameters id=\"{}\" db=\"\" db_version=\"\" taxonomy=\"\" mass_type=\"monoisotopic\" charges=\"\" enzyme=\"unknown_enzyme\" missed_cleavages=\"0\" precursor_peak_tolerance=\"0\" precursor_peak_tolerance_ppm=\"false\" peak_mass_tolerance=\"0\" peak_mass_tolerance_ppm=\"false\" >",
+            clean_xml_escape(&sp_id)
+        )?;
+        writeln!(w, "\t</SearchParameters>")?;
+        sp_ids.push((rid.clone(), sp_id));
     }
 
-    writeln!(w, "\t</IdentificationRun>")?;
+    let mut next_ph_id = 0usize;
+    for (rid, sp_id) in sp_ids {
+        let run_psms = psms_by_run.get(&rid).map(Vec::as_slice).unwrap_or(&[]);
+        let run_prots = prots_by_run.get(&rid).map(Vec::as_slice).unwrap_or(&[]);
+        let main_score_type = run_psms
+            .iter()
+            .find(|p| !p.score_type.is_empty())
+            .map(|p| p.score_type.as_str())
+            .unwrap_or("score");
+        let main_hsb = run_psms
+            .first()
+            .map(|p| p.higher_score_better)
+            .unwrap_or(false);
+        let (acc_to_id, prot_list) = collect_unique_proteins(run_psms, run_prots, &mut next_ph_id);
+
+        write_run_header(w, &sp_id, main_score_type, main_hsb, &prot_list)?;
+
+        let mut groups: BTreeMap<(i32, &str, bool), Vec<&PsmRecord>> = BTreeMap::new();
+        for &psm in run_psms {
+            let st = if psm.score_type.is_empty() {
+                "score"
+            } else {
+                psm.score_type.as_str()
+            };
+            groups
+                .entry((
+                    psm.peptide_identification_index,
+                    st,
+                    psm.higher_score_better,
+                ))
+                .or_default()
+                .push(psm);
+        }
+
+        for (_key, mut hits) in groups {
+            hits.sort_by_key(|h| h.hit_index);
+            write_peptide_identification(w, &hits, &acc_to_id)?;
+        }
+
+        writeln!(w, "\t</IdentificationRun>")?;
+    }
+
     writeln!(w, "</IdXML>")?;
-    w.flush()?;
     Ok(())
 }
 
 fn collect_unique_proteins(
-    psms: &[PsmRecord],
-    proteins: &[ProteinRecord],
+    psms: &[&PsmRecord],
+    proteins: &[&ProteinRecord],
+    next_ph_id: &mut usize,
 ) -> (HashMap<String, String>, Vec<ProteinHitEntry>) {
     let mut acc_to_id: HashMap<String, String> = HashMap::new();
     let mut prot_list: Vec<ProteinHitEntry> = Vec::new();
     for p in proteins {
         if !p.accession.is_empty() && !acc_to_id.contains_key(&p.accession) {
-            let id = format!("PH_{}", prot_list.len());
+            let id = format!("PH_{}", *next_ph_id);
+            *next_ph_id += 1;
             acc_to_id.insert(p.accession.clone(), id.clone());
             prot_list.push(ProteinHitEntry {
                 id,
@@ -89,7 +196,8 @@ fn collect_unique_proteins(
     for psm in psms {
         for ev in &psm.protein_accessions {
             if !ev.accession.is_empty() && !acc_to_id.contains_key(&ev.accession) {
-                let id = format!("PH_{}", prot_list.len());
+                let id = format!("PH_{}", *next_ph_id);
+                *next_ph_id += 1;
                 acc_to_id.insert(ev.accession.clone(), id.clone());
                 prot_list.push(ProteinHitEntry {
                     id,
@@ -104,29 +212,17 @@ fn collect_unique_proteins(
     (acc_to_id, prot_list)
 }
 
-fn write_header<W: Write>(
+fn write_run_header<W: Write>(
     w: &mut W,
+    sp_id: &str,
     main_score_type: &str,
     main_hsb: bool,
     prot_list: &[ProteinHitEntry],
 ) -> Result<(), IdXmlError> {
-    writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(
         w,
-        r#"<?xml-stylesheet type="text/xsl" href="https://www.openms.de/xml-stylesheet/IdXML.xsl" ?>"#
-    )?;
-    writeln!(
-        w,
-        r#"<IdXML version="1.5" xsi:noNamespaceSchemaLocation="https://www.openms.de/xml-schema/IdXML_1_5.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
-    )?;
-    writeln!(
-        w,
-        "\t<SearchParameters id=\"SP_0\" db=\"\" db_version=\"\" taxonomy=\"\" mass_type=\"monoisotopic\" charges=\"\" enzyme=\"unknown_enzyme\" missed_cleavages=\"0\" precursor_peak_tolerance=\"0\" precursor_peak_tolerance_ppm=\"false\" peak_mass_tolerance=\"0\" peak_mass_tolerance_ppm=\"false\" >"
-    )?;
-    writeln!(w, "\t</SearchParameters>")?;
-    writeln!(
-        w,
-        "\t<IdentificationRun date=\"1970-01-01T00:00:00\" search_engine=\"\" search_engine_version=\"\" search_parameters_ref=\"SP_0\" >"
+        "\t<IdentificationRun date=\"1970-01-01T00:00:00\" search_engine=\"\" search_engine_version=\"\" search_parameters_ref=\"{}\" >",
+        clean_xml_escape(sp_id)
     )?;
     writeln!(
         w,
@@ -182,12 +278,15 @@ fn write_peptide_identification<W: Write>(
     if first.rt.is_finite() {
         write!(w, " RT=\"{}\"", first.rt)?;
     }
-    if !first.spectrum_reference.trim().is_empty() {
-        write!(
-            w,
-            " spectrum_reference=\"{}\"",
-            clean_xml_escape(first.spectrum_reference.trim())
-        )?;
+    let spec_ref_owned = if !first.spectrum_reference.trim().is_empty() {
+        Some(first.spectrum_reference.trim().to_string())
+    } else if first.scan >= 0 {
+        Some(format!("scan={}", first.scan))
+    } else {
+        None
+    };
+    if let Some(ref sr) = spec_ref_owned {
+        write!(w, " spectrum_reference=\"{}\"", clean_xml_escape(sr))?;
     }
     writeln!(w, " >")?;
 
@@ -275,6 +374,20 @@ fn write_peptide_hit<W: Write>(
             safe_score,
         )?;
         written_names.insert(score_type);
+    }
+    if hit.posterior_error_probability.is_finite()
+        && !score_type.eq_ignore_ascii_case("Posterior Error Probability")
+        && !hit
+            .psm_metavalues
+            .iter()
+            .any(|m| m.name == "percolator_pep")
+    {
+        writeln!(
+            w,
+            "\t\t\t\t<UserParam type=\"float\" name=\"percolator_pep\" value=\"{}\"/>",
+            hit.posterior_error_probability,
+        )?;
+        written_names.insert("percolator_pep");
     }
     writeln!(
         w,

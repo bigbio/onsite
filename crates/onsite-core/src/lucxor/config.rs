@@ -102,31 +102,39 @@ impl LucXorConfig {
     }
 }
 
+const DECOY_SYMBOLS: [Option<char>; 26] = [
+    Some('2'),
+    None,
+    Some('6'),
+    Some('5'),
+    Some('7'),
+    Some('&'),
+    Some('9'),
+    Some('0'),
+    Some('@'),
+    None,
+    Some('$'),
+    Some('#'),
+    Some('%'),
+    Some('4'),
+    None,
+    Some(';'),
+    Some('8'),
+    Some('3'),
+    Some('^'),
+    Some('*'),
+    None,
+    Some('~'),
+    Some('?'),
+    None,
+    Some('='),
+    None,
+];
+
 /// Decoy amino acid symbol mapping (matches LuciPHOr2 / `onsite/lucxor/constants.py`).
 pub fn decoy_symbol_for_aa(aa: u8) -> Option<char> {
-    match aa.to_ascii_uppercase() {
-        b'A' => Some('2'),
-        b'R' => Some('3'),
-        b'N' => Some('4'),
-        b'D' => Some('5'),
-        b'C' => Some('6'),
-        b'E' => Some('7'),
-        b'Q' => Some('8'),
-        b'G' => Some('9'),
-        b'H' => Some('0'),
-        b'I' => Some('@'),
-        b'L' => Some('#'),
-        b'K' => Some('$'),
-        b'M' => Some('%'),
-        b'F' => Some('&'),
-        b'P' => Some(';'),
-        b'W' => Some('?'),
-        b'V' => Some('~'),
-        b'S' => Some('^'),
-        b'T' => Some('*'),
-        b'Y' => Some('='),
-        _ => None,
-    }
+    let idx = aa.to_ascii_uppercase().checked_sub(b'A')? as usize;
+    *DECOY_SYMBOLS.get(idx)?
 }
 
 /// Deterministic XorShift64* PRNG for reproducible shuffling/subsampling without extra crates.
