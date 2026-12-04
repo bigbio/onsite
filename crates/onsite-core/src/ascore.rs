@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::chemistry::{Modification, PeptideSequence};
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
-use crate::spectrum::{generate_theoretical_spectrum, Peak, Spectrum, TheoSpecConfig};
+use crate::spectrum::{Peak, PreparedBackbone, Spectrum};
 use crate::stats::{binomial_p_ge, combinations_bounded};
 
 #[derive(Debug, Clone)]
@@ -180,33 +180,11 @@ impl AScore {
                 _ => return unscored(),
             };
 
-        let theo_cfg = TheoSpecConfig {
-            add_b_ions: true,
-            add_y_ions: true,
-            add_first_prefix_ion: true,
-            add_losses: false,
-            min_charge: 1,
-            max_charge: 1,
+        let Ok(backbone) =
+            PreparedBackbone::from_peptidoform(&seq_without_phospho, self.config.add_decoys)
+        else {
+            return unscored();
         };
-        let mut perm_seqs: Vec<PeptideSequence> = Vec::with_capacity(permutations.len());
-        let mut th_mzs: Vec<Vec<f64>> = Vec::with_capacity(permutations.len());
-        for perm in &permutations {
-            let mut cand = seq_without_phospho.clone();
-            for &pos in perm {
-                let aa = cand.residues[pos];
-                if is_phospho_site(aa) {
-                    cand.add_residue_mod(pos, Modification::phospho());
-                } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
-                    cand.add_residue_mod(pos, Modification::phospho_decoy());
-                }
-            }
-            let ions = match generate_theoretical_spectrum(&cand, &theo_cfg) {
-                Ok(v) => v,
-                Err(_) => return unscored(),
-            };
-            th_mzs.push(ions.into_iter().map(|i| i.mz).collect());
-            perm_seqs.push(cand);
-        }
 
         sorted_peaks.sort_by(|a, b| a.mz.total_cmp(&b.mz));
         let max_mz = sorted_peaks.last().map(|p| p.mz).unwrap_or(0.0);
@@ -222,12 +200,14 @@ impl AScore {
         });
         let base_p = self.compute_base_probability(max_mz);
 
-        let mut peptide_site_scores: Vec<[f64; 10]> = Vec::with_capacity(th_mzs.len());
-        for th in &th_mzs {
-            let n_total = th.len();
+        let mut mz_buf = Vec::with_capacity(seq_without_phospho.len().saturating_mul(2));
+        let mut peptide_site_scores: Vec<[f64; 10]> = Vec::with_capacity(permutations.len());
+        for perm in &permutations {
+            backbone.fill_ascore_mz(perm, &mut mz_buf);
+            let n_total = mz_buf.len();
             let mut scores = [0.0f64; 10];
             for (d_idx, exp_mz) in depth_peaks.iter().enumerate() {
-                let n_matched = self.count_matched_mz(th, exp_mz);
+                let n_matched = self.count_matched_mz(&mz_buf, exp_mz);
                 let p = ((d_idx + 1) as f64) * base_p;
                 let cum = binomial_p_ge(n_total, n_matched, p);
                 let cum_safe = if cum <= 0.0 { 1e-300 } else { cum };
@@ -249,21 +229,32 @@ impl AScore {
 
         let (peptide1_score, best_idx) = ranking[ranking.len() - 1];
         let (peptide2_score, _) = ranking[ranking.len() - 2];
-        let localized_seq = perm_seqs[best_idx].clone();
+        let mut localized_seq = seq_without_phospho;
+        for &pos in &permutations[best_idx] {
+            let aa = localized_seq.residues[pos];
+            if is_phospho_site(aa) {
+                localized_seq.add_residue_mod(pos, Modification::phospho());
+            } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
+                localized_seq.add_residue_mod(pos, Modification::phospho_decoy());
+            }
+        }
 
         let site_candidates =
             determine_highest_scoring_permutations(&peptide_site_scores, &permutations, &ranking);
 
         let mut ordered_ascores = Vec::with_capacity(site_candidates.len());
         let mut site2score = BTreeMap::new();
+        let mut mz_buf1 = Vec::with_capacity(localized_seq.len().saturating_mul(2));
+        let mut mz_buf2 = Vec::with_capacity(localized_seq.len().saturating_mul(2));
 
         for cand in &site_candidates {
             let ascore = if peptide1_score == peptide2_score {
                 0.0
             } else {
-                let diff_first = self.spectrum_difference(&th_mzs[cand.seq_1], &th_mzs[cand.seq_2]);
-                let diff_second =
-                    self.spectrum_difference(&th_mzs[cand.seq_2], &th_mzs[cand.seq_1]);
+                backbone.fill_ascore_mz(&permutations[cand.seq_1], &mut mz_buf1);
+                backbone.fill_ascore_mz(&permutations[cand.seq_2], &mut mz_buf2);
+                let diff_first = self.spectrum_difference(&mz_buf1, &mz_buf2);
+                let diff_second = self.spectrum_difference(&mz_buf2, &mz_buf1);
                 if diff_first.is_empty() || diff_second.is_empty() {
                     0.0
                 } else {
@@ -621,32 +612,38 @@ pub struct AScoreRunStats {
     pub errors: usize,
 }
 
-/// Run AScore in parallel over a slice of PSMs given a spectrum lookup closure.
-pub fn run_ascore_batch<'a, F>(
-    psms: &[PsmRecord],
+/// Run AScore in parallel, mutating `psms` in place to avoid cloning large `PsmRecord` batches.
+pub fn run_ascore_batch_in_place<'a, F>(
+    psms: &mut [PsmRecord],
     lookup_spectrum: F,
     config: &AScoreConfig,
-) -> (Vec<PsmRecord>, AScoreRunStats)
+) -> AScoreRunStats
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
     let scorer = AScore::new(config.clone());
 
-    let results: Vec<(PsmRecord, bool, bool, bool)> = psms
-        .par_iter()
+    let flags: Vec<(bool, bool, bool)> = psms
+        .par_iter_mut()
         .map(|psm| {
-            let mut out = psm.clone();
-            let orig_pf = psm.peptidoform.clone();
-            let seq = match PeptideSequence::parse(&orig_pf) {
+            let seq = match PeptideSequence::parse(&psm.peptidoform) {
                 Ok(s) => s,
                 Err(err) => {
-                    log::warn!(target: "ascore", "failed to parse peptidoform '{orig_pf}': {err}");
-                    return (out, false, false, true);
+                    log::warn!(
+                        target: "ascore",
+                        "failed to parse peptidoform '{}': {err}",
+                        psm.peptidoform
+                    );
+                    return (false, false, true);
                 }
             };
             if let Err(err) = seq.validate_modifications() {
-                log::warn!(target: "ascore", "skipping PSM '{orig_pf}' with unresolved modification: {err}");
-                return (out, false, false, true);
+                log::warn!(
+                    target: "ascore",
+                    "skipping PSM '{}' with unresolved modification: {err}",
+                    psm.peptidoform
+                );
+                return (false, false, true);
             }
             let orig_openms = seq.to_openms_string();
 
@@ -658,15 +655,15 @@ where
                     MetaValue::int("phospho_decoy_count", 0),
                     MetaValue::double("AScore_pep_score", -1.0),
                 ];
-                out.replace_managed_metas(ASCORE_MANAGED_METAS, metas);
-                out.score = -1.0;
-                out.score_type = "PhosphoScore".to_string();
-                out.higher_score_better = true;
-                return (out, false, false, false);
+                psm.replace_managed_metas(ASCORE_MANAGED_METAS, metas);
+                psm.score = -1.0;
+                psm.score_type = "PhosphoScore".to_string();
+                psm.higher_score_better = true;
+                return (false, false, false);
             }
 
             let Some(spec) = lookup_spectrum(psm) else {
-                return (out, false, false, true);
+                return (false, false, true);
             };
 
             let res = scorer.compute(&seq, spec);
@@ -698,13 +695,13 @@ where
                 ));
             }
 
-            out.peptidoform = new_pf;
-            out.score = res.best_ascore;
-            out.score_type = "PhosphoScore".to_string();
-            out.higher_score_better = true;
-            out.replace_managed_metas(ASCORE_MANAGED_METAS, metas);
+            psm.peptidoform = new_pf;
+            psm.score = res.best_ascore;
+            psm.score_type = "PhosphoScore".to_string();
+            psm.higher_score_better = true;
+            psm.replace_managed_metas(ASCORE_MANAGED_METAS, metas);
 
-            (out, res.regular_phospho_count > 0, relocated, false)
+            (res.regular_phospho_count > 0, relocated, false)
         })
         .collect();
 
@@ -712,8 +709,7 @@ where
         total: psms.len(),
         ..Default::default()
     };
-    let mut updated = Vec::with_capacity(results.len());
-    for (rec, is_phospho, relocated, is_err) in results {
+    for (is_phospho, relocated, is_err) in flags {
         if is_err {
             stats.errors += 1;
         } else {
@@ -725,8 +721,20 @@ where
                 stats.relocated += 1;
             }
         }
-        updated.push(rec);
     }
+    stats
+}
 
+/// Run AScore in parallel over a slice of PSMs given a spectrum lookup closure.
+pub fn run_ascore_batch<'a, F>(
+    psms: &[PsmRecord],
+    lookup_spectrum: F,
+    config: &AScoreConfig,
+) -> (Vec<PsmRecord>, AScoreRunStats)
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    let mut updated = psms.to_vec();
+    let stats = run_ascore_batch_in_place(&mut updated, lookup_spectrum, config);
     (updated, stats)
 }

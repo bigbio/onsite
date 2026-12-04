@@ -11,6 +11,7 @@ mod read;
 mod write;
 
 pub use read::read_idparquet;
+pub(crate) use write::write_idparquet_updated_with_fallback;
 pub use write::{write_idparquet_from_scratch, write_idparquet_updated};
 
 use std::collections::HashMap;

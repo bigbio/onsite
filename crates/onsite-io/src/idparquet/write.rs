@@ -12,12 +12,10 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use onsite_core::chemistry::{ModDb, PeptideSequence};
-use onsite_core::psm::{
-    parse_py_site_dict, MetaValue, ModificationEntry, ProteinRecord, PsmRecord,
-};
+use onsite_core::psm::{parse_py_site_dict, ModificationEntry, ProteinRecord, PsmRecord};
 
 use crate::idparquet::codec::{
-    build_additional_scores_array, build_metavalues_array, build_modifications_array,
+    build_additional_scores_array, build_metavalues_array_with_rank, build_modifications_array,
     build_null_f32_list, build_null_i32_list, build_null_str_list, build_protein_accessions_array,
     build_spec_metavalues_array, cast_if_needed, default_mod_fields,
 };
@@ -25,6 +23,7 @@ use crate::idparquet::{
     create_unique_tmp_file, normalize_idparquet_out_dir, same_path, write_parquet_staged,
     IdParquetDataset, IdParquetError, COMPANION_FILES,
 };
+use rayon::prelude::*;
 
 fn select_site_scores(psm: &PsmRecord) -> Option<HashMap<usize, f64>> {
     let st = psm.score_type.to_ascii_lowercase();
@@ -149,29 +148,6 @@ fn merge_regenerated_mods(
         }
     }
     merged
-}
-
-fn enrich_search_rank_metavalues(psms: &[&PsmRecord]) -> Vec<PsmRecord> {
-    psms.iter()
-        .map(|p| {
-            let mut cloned = (*p).clone();
-            if let Some(r) = cloned.search_rank {
-                if r > 0
-                    && !cloned
-                        .psm_metavalues
-                        .iter()
-                        .any(|m| m.name == "onsite:search_rank")
-                {
-                    cloned.psm_metavalues.push(MetaValue {
-                        name: "onsite:search_rank".to_string(),
-                        value: r.to_string(),
-                        value_type: "int".to_string(),
-                    });
-                }
-            }
-            cloned
-        })
-        .collect()
 }
 
 fn verify_inplace_source_generation(
@@ -319,6 +295,7 @@ fn default_metavalues_field(name: &str) -> Field {
 
 fn build_updated_batch(
     dataset: &IdParquetDataset,
+    fallback_psms: &[PsmRecord],
     updated_psms: &[PsmRecord],
 ) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
     let schema = dataset.schema.clone();
@@ -334,6 +311,7 @@ fn build_updated_batch(
         .map(|i| {
             by_row[i]
                 .or_else(|| dataset.psms.get(i))
+                .or_else(|| fallback_psms.get(i))
                 .unwrap_or(&fallback)
         })
         .collect();
@@ -354,35 +332,34 @@ fn build_updated_batch(
         new_columns.push(pf_arr);
     }
 
-    let enriched = enrich_search_rank_metavalues(&ordered);
-    let enriched_refs: Vec<&PsmRecord> = enriched.iter().collect();
     if let Ok(mv_idx) = schema.index_of("psm_metavalues") {
-        new_columns[mv_idx] = build_metavalues_array(
+        new_columns[mv_idx] = build_metavalues_array_with_rank(
             schema.field(mv_idx),
-            &enriched_refs,
+            &ordered,
             Some(dataset.batch.column(mv_idx)),
         )?;
     } else {
         let field = default_metavalues_field("psm_metavalues");
-        let arr = build_metavalues_array(&field, &enriched_refs, None)?;
+        let arr = build_metavalues_array_with_rank(&field, &ordered, None)?;
         out_fields.push(Arc::new(field));
         new_columns.push(arr);
     }
 
-    let mods_per_row: Vec<Vec<ModificationEntry>> = ordered
-        .iter()
-        .enumerate()
-        .map(|(row_i, p)| {
-            if by_row[row_i].is_none() {
-                return p.modifications.clone();
-            }
-            let ss = select_site_scores(p);
-            match PeptideSequence::parse(&p.peptidoform) {
-                Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
-                Err(_) => p.modifications.clone(),
-            }
-        })
-        .collect();
+    let build_row_mods = |(row_i, p): (usize, &&PsmRecord)| -> Vec<ModificationEntry> {
+        if by_row[row_i].is_none() {
+            return p.modifications.clone();
+        }
+        let ss = select_site_scores(p);
+        match PeptideSequence::parse(&p.peptidoform) {
+            Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
+            Err(_) => p.modifications.clone(),
+        }
+    };
+    let mods_per_row: Vec<Vec<ModificationEntry>> = if n_rows >= 2048 {
+        ordered.par_iter().enumerate().map(build_row_mods).collect()
+    } else {
+        ordered.iter().enumerate().map(build_row_mods).collect()
+    };
     if let Ok(mods_idx) = schema.index_of("modifications") {
         new_columns[mods_idx] = build_modifications_array(
             schema.field(mods_idx),
@@ -442,8 +419,17 @@ pub fn write_idparquet_updated<P: AsRef<Path>>(
     dataset: &IdParquetDataset,
     updated_psms: &[PsmRecord],
 ) -> Result<PathBuf, IdParquetError> {
+    write_idparquet_updated_with_fallback(out_path, dataset, &[], updated_psms)
+}
+
+pub(crate) fn write_idparquet_updated_with_fallback<P: AsRef<Path>>(
+    out_path: P,
+    dataset: &IdParquetDataset,
+    fallback_psms: &[PsmRecord],
+    updated_psms: &[PsmRecord],
+) -> Result<PathBuf, IdParquetError> {
     let out_dir = normalize_idparquet_out_dir(out_path);
-    let (out_schema, out_batch) = build_updated_batch(dataset, updated_psms)?;
+    let (out_schema, out_batch) = build_updated_batch(dataset, fallback_psms, updated_psms)?;
     fs::create_dir_all(&out_dir)?;
 
     let in_place = same_path(&dataset.source_dir, &out_dir);
@@ -560,19 +546,19 @@ fn build_scratch_batch(
     parts: &ScratchSchemaParts,
     psms: &[PsmRecord],
 ) -> Result<RecordBatch, IdParquetError> {
-    let raw_refs: Vec<&PsmRecord> = psms.iter().collect();
-    let enriched_psms = enrich_search_rank_metavalues(&raw_refs);
-    let refs: Vec<&PsmRecord> = enriched_psms.iter().collect();
-    let mods_per_row: Vec<Vec<ModificationEntry>> = psms
-        .iter()
-        .map(|p| {
-            let ss = select_site_scores(p);
-            match PeptideSequence::parse(&p.peptidoform) {
-                Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
-                Err(_) => p.modifications.clone(),
-            }
-        })
-        .collect();
+    let refs: Vec<&PsmRecord> = psms.iter().collect();
+    let build_scratch_mod = |p: &PsmRecord| -> Vec<ModificationEntry> {
+        let ss = select_site_scores(p);
+        match PeptideSequence::parse(&p.peptidoform) {
+            Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
+            Err(_) => p.modifications.clone(),
+        }
+    };
+    let mods_per_row: Vec<Vec<ModificationEntry>> = if psms.len() >= 2048 {
+        psms.par_iter().map(build_scratch_mod).collect()
+    } else {
+        psms.iter().map(build_scratch_mod).collect()
+    };
     let columns: Vec<ArrayRef> = vec![
         Arc::new(
             psms.iter()
@@ -660,7 +646,7 @@ fn build_scratch_batch(
                 .map(|p| Some(p.peptide_identification_index))
                 .collect::<Int32Array>(),
         ),
-        build_metavalues_array(&parts.psm_mv_field, &refs, None)?,
+        build_metavalues_array_with_rank(&parts.psm_mv_field, &refs, None)?,
         build_spec_metavalues_array(&parts.spec_mv_field, &refs)?,
         Arc::new(
             psms.iter()

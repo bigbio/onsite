@@ -8,7 +8,7 @@ pub mod flr;
 pub mod models;
 pub mod spectrum;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 
@@ -18,10 +18,10 @@ use crate::chemistry::{
 use crate::lucxor::config::{LucXorConfig, OXIDATION_MASS};
 use crate::lucxor::flr::FlrCalculator;
 use crate::lucxor::models::{ChargeModel, LucXorModel, TrainingSample};
-use crate::lucxor::spectrum::LucXorSpectrum;
+use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
 use crate::spectrum::Spectrum;
-use crate::stats::combinations_bounded;
+use crate::stats::{binomial_coeff_u64, for_each_combination};
 
 const LUCXOR_MANAGED_METAS: &[&str] = &[
     "search_engine_sequence",
@@ -48,7 +48,7 @@ struct PreparedPsm {
     orig_openms: String,
     charge: i32,
     input_score: f64,
-    spectrum: LucXorSpectrum,
+    spec_idx: Option<usize>,
     num_pps: usize,
     num_rps: usize,
     is_unambiguous: bool,
@@ -57,10 +57,13 @@ struct PreparedPsm {
 
 #[derive(Debug, Clone)]
 struct Round1Outcome {
-    /// `(sites_0based, score)` for every real permutation.
-    real_perms: Vec<(Vec<usize>, f64)>,
     delta_score_r1: f64,
     is_decoy_r1: bool,
+    has_real_perms: bool,
+    best_sites: Vec<usize>,
+    pep_score: f64,
+    delta_score_r2: f64,
+    site_scores: BTreeMap<usize, f64>,
 }
 
 /// Detect score type, direction, and per-PSM normalized score matching `lucxor/cli.py:348-437`.
@@ -196,24 +199,16 @@ enum PrepareOutcome {
     Error,
 }
 
-/// Run the full two-stage LucXor pipeline over all PSMs in parallel.
-pub fn run_lucxor_batch<'a, F>(
+fn prepare_lucxor_inputs<'a, F>(
     psms: &[PsmRecord],
+    norm_scores: &[f64],
+    target_aas: &HashSet<u8>,
     lookup_spectrum: F,
-    config: &LucXorConfig,
-) -> Result<(Vec<PsmRecord>, LucXorRunStats), String>
+) -> (Vec<PrepareOutcome>, Vec<LucXorSpectrum>)
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
-    if !config.fragment_mass_tolerance.is_finite() || config.fragment_mass_tolerance <= 0.0 {
-        return Err("fragment_mass_tolerance must be finite and > 0".to_string());
-    }
-    let target_aas = config.target_amino_acids();
-    let nl_masses = config.parsed_neutral_loss_masses();
-    let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
-    let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
-
-    let prepared: Vec<PrepareOutcome> = psms
+    let mut prepared_raw: Vec<(PrepareOutcome, Option<&'a Spectrum>)> = psms
         .par_iter()
         .enumerate()
         .map(|(idx, psm)| {
@@ -225,7 +220,7 @@ where
                         "failed to parse peptidoform '{}': {err}",
                         psm.peptidoform
                     );
-                    return PrepareOutcome::Error;
+                    return (PrepareOutcome::Error, None);
                 }
             };
             if let Err(err) = seq.validate_modifications() {
@@ -234,13 +229,12 @@ where
                     "skipping PSM '{}' with unresolved modification: {err}",
                     psm.peptidoform
                 );
-                return PrepareOutcome::Error;
+                return (PrepareOutcome::Error, None);
             }
             let orig_openms = seq.to_openms_string();
             let Some(spec_raw) = lookup_spectrum(psm) else {
-                return PrepareOutcome::Error;
+                return (PrepareOutcome::Error, None);
             };
-            let lspec = LucXorSpectrum::from_spectrum(spec_raw);
 
             let num_pps = seq
                 .residues
@@ -251,19 +245,121 @@ where
             let has_phospho = num_rps > 0;
             let is_unambiguous = num_pps == num_rps;
 
-            PrepareOutcome::Ready(Box::new(PreparedPsm {
-                seq,
-                orig_openms,
-                charge: psm.precursor_charge,
-                input_score: norm_scores[idx],
-                spectrum: lspec,
-                num_pps,
-                num_rps,
-                is_unambiguous,
-                has_phospho,
-            }))
+            (
+                PrepareOutcome::Ready(Box::new(PreparedPsm {
+                    seq,
+                    orig_openms,
+                    charge: psm.precursor_charge,
+                    input_score: norm_scores[idx],
+                    spec_idx: None,
+                    num_pps,
+                    num_rps,
+                    is_unambiguous,
+                    has_phospho,
+                })),
+                if has_phospho { Some(spec_raw) } else { None },
+            )
         })
         .collect();
+
+    let mut unique_specs: Vec<&'a Spectrum> = Vec::new();
+    let mut ptr_to_idx: HashMap<usize, usize> = HashMap::new();
+    for (outcome, spec_opt) in &mut prepared_raw {
+        if let (PrepareOutcome::Ready(p), Some(spec)) = (outcome, *spec_opt) {
+            let ptr_key = (spec as *const Spectrum) as usize;
+            let sidx = *ptr_to_idx.entry(ptr_key).or_insert_with(|| {
+                let id = unique_specs.len();
+                unique_specs.push(spec);
+                id
+            });
+            p.spec_idx = Some(sidx);
+        }
+    }
+    drop(ptr_to_idx);
+
+    let lucxor_specs: Vec<LucXorSpectrum> = unique_specs
+        .par_iter()
+        .map(|spec| LucXorSpectrum::from_spectrum(spec))
+        .collect();
+    let prepared: Vec<PrepareOutcome> = prepared_raw.into_iter().map(|(o, _)| o).collect();
+    (prepared, lucxor_specs)
+}
+
+fn apply_lucxor_output_in_place(
+    psm: &mut PsmRecord,
+    outcome: &PrepareOutcome,
+    r1_opt: Option<&Round1Outcome>,
+    flr_calc: &FlrCalculator,
+) -> (bool, bool) {
+    let prep = match outcome {
+        PrepareOutcome::Ready(p) => p,
+        PrepareOutcome::Error => return (false, true),
+    };
+
+    let Some(r1) = r1_opt.filter(|_| prep.has_phospho) else {
+        let metas = vec![
+            MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
+            MetaValue::double("Luciphor_pep_score", 0.0),
+            MetaValue::double("Luciphor_global_flr", 1.0),
+            MetaValue::double("Luciphor_local_flr", 1.0),
+            MetaValue::string("Luciphor_site_scores", "{}"),
+        ];
+        psm.score = 0.0;
+        psm.score_type = "Luciphor_delta_score".to_string();
+        psm.higher_score_better = true;
+        psm.replace_managed_metas(LUCXOR_MANAGED_METAS, metas);
+        return (false, false);
+    };
+
+    let best_seq = build_localized_sequence(prep, r1);
+    let pep_score = r1.pep_score;
+    let delta_score = r1.delta_score_r2;
+
+    let (global_flr, local_flr) = if delta_score > flr_calc.min_delta_score {
+        flr_calc.find_closest_flr(delta_score)
+    } else {
+        (1.0, 1.0)
+    };
+
+    let orig_canonical = prep.seq.to_proforma_unimod().to_ascii_uppercase();
+    let new_pf = best_seq.to_proforma_unimod().to_ascii_uppercase();
+    let relocated = orig_canonical != new_pf;
+
+    let metas = vec![
+        MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
+        MetaValue::double("Luciphor_pep_score", pep_score),
+        MetaValue::double("Luciphor_global_flr", global_flr),
+        MetaValue::double("Luciphor_local_flr", local_flr),
+        MetaValue::string("Luciphor_site_scores", format_py_site_dict(&r1.site_scores)),
+    ];
+
+    psm.peptidoform = new_pf;
+    psm.score = delta_score;
+    psm.score_type = "Luciphor_delta_score".to_string();
+    psm.higher_score_better = true;
+    psm.replace_managed_metas(LUCXOR_MANAGED_METAS, metas);
+    (relocated, false)
+}
+
+/// Run the full two-stage LucXor pipeline over all PSMs in parallel, mutating `psms` in place.
+pub fn run_lucxor_batch_in_place<'a, F>(
+    psms: &mut [PsmRecord],
+    lookup_spectrum: F,
+    config: &LucXorConfig,
+) -> Result<LucXorRunStats, String>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    if !config.fragment_mass_tolerance.is_finite() || config.fragment_mass_tolerance <= 0.0 {
+        return Err("fragment_mass_tolerance must be finite and > 0".to_string());
+    }
+    let target_aas = config.target_amino_acids();
+    let nl_masses = config.parsed_neutral_loss_masses();
+    let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
+    let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
+
+    let (prepared, lucxor_specs) =
+        prepare_lucxor_inputs(psms, &norm_scores, &target_aas, lookup_spectrum);
 
     let mut phospho_count = 0usize;
     let mut train_indices: Vec<usize> = Vec::new();
@@ -287,16 +383,18 @@ where
     let training_samples: Vec<TrainingSample<'_>> = train_indices
         .iter()
         .filter_map(|&idx| match &prepared[idx] {
-            PrepareOutcome::Ready(p) => Some(TrainingSample {
+            PrepareOutcome::Ready(p) => p.spec_idx.map(|sidx| TrainingSample {
                 sequence: &p.seq,
                 charge: p.charge,
-                spectrum: &p.spectrum,
+                spectrum: &lucxor_specs[sidx],
             }),
             PrepareOutcome::Error => None,
         })
         .collect();
 
     let model = LucXorModel::build(&training_samples, config)?;
+    let training_psms = training_samples.len();
+    drop(training_samples);
 
     let r1_outcomes: Vec<Option<Round1Outcome>> = prepared
         .par_iter()
@@ -304,7 +402,9 @@ where
             let PrepareOutcome::Ready(p) = outcome else {
                 return None;
             };
-            if !p.has_phospho || p.spectrum.is_empty() {
+            let sidx = p.spec_idx?;
+            let lspec = &lucxor_specs[sidx];
+            if !p.has_phospho || lspec.is_empty() {
                 return None;
             }
             if config.scoring_threshold.is_finite() && config.scoring_threshold > 0.0 {
@@ -320,6 +420,7 @@ where
             let charge_model = model.get_charge_model(p.charge)?;
             Some(score_psm_round1(
                 p,
+                lspec,
                 charge_model,
                 config,
                 &target_aas,
@@ -327,6 +428,8 @@ where
             ))
         })
         .collect();
+
+    drop(lucxor_specs);
 
     let mut flr_calc = FlrCalculator::new(config.min_delta_score);
     for out in r1_outcomes.iter().flatten() {
@@ -341,165 +444,226 @@ where
     let mut stats = LucXorRunStats {
         total: psms.len(),
         phospho: phospho_count,
-        training_psms: training_samples.len(),
+        training_psms,
         flr_real_count,
         flr_decoy_count,
         relocated: 0,
         errors: 0,
     };
 
-    let updated: Vec<(PsmRecord, bool, bool)> = psms
-        .par_iter()
+    let flags: Vec<(bool, bool)> = psms
+        .par_iter_mut()
         .enumerate()
         .map(|(idx, psm)| {
-            let mut out = psm.clone();
-            let prep = match &prepared[idx] {
-                PrepareOutcome::Ready(p) => p,
-                PrepareOutcome::Error => return (out, false, true),
-            };
-
-            if !prep.has_phospho {
-                let metas = vec![
-                    MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
-                    MetaValue::double("Luciphor_pep_score", 0.0),
-                    MetaValue::double("Luciphor_global_flr", 1.0),
-                    MetaValue::double("Luciphor_local_flr", 1.0),
-                    MetaValue::string("Luciphor_site_scores", "{}"),
-                ];
-                out.score = 0.0;
-                out.score_type = "Luciphor_delta_score".to_string();
-                out.higher_score_better = true;
-                out.replace_managed_metas(LUCXOR_MANAGED_METAS, metas);
-                return (out, false, false);
-            }
-
-            let Some(r1) = r1_outcomes[idx].as_ref() else {
-                let metas = vec![
-                    MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
-                    MetaValue::double("Luciphor_pep_score", 0.0),
-                    MetaValue::double("Luciphor_global_flr", 1.0),
-                    MetaValue::double("Luciphor_local_flr", 1.0),
-                    MetaValue::string("Luciphor_site_scores", "{}"),
-                ];
-                out.score = 0.0;
-                out.score_type = "Luciphor_delta_score".to_string();
-                out.higher_score_better = true;
-                out.replace_managed_metas(LUCXOR_MANAGED_METAS, metas);
-                return (out, false, false);
-            };
-
-            let (best_seq, pep_score, delta_score, site_scores) =
-                finalize_round2(prep, &r1.real_perms);
-
-            let (global_flr, local_flr) = if delta_score > flr_calc.min_delta_score {
-                flr_calc.find_closest_flr(delta_score)
-            } else {
-                (1.0, 1.0)
-            };
-
-            let orig_canonical = prep.seq.to_proforma_unimod().to_ascii_uppercase();
-            let new_pf = best_seq.to_proforma_unimod().to_ascii_uppercase();
-            let relocated = orig_canonical != new_pf;
-
-            let metas = vec![
-                MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
-                MetaValue::double("Luciphor_pep_score", pep_score),
-                MetaValue::double("Luciphor_global_flr", global_flr),
-                MetaValue::double("Luciphor_local_flr", local_flr),
-                MetaValue::string("Luciphor_site_scores", format_py_site_dict(&site_scores)),
-            ];
-
-            out.peptidoform = new_pf;
-            out.score = delta_score;
-            out.score_type = "Luciphor_delta_score".to_string();
-            out.higher_score_better = true;
-            out.replace_managed_metas(LUCXOR_MANAGED_METAS, metas);
-
-            (out, relocated, false)
+            apply_lucxor_output_in_place(psm, &prepared[idx], r1_outcomes[idx].as_ref(), &flr_calc)
         })
         .collect();
 
-    let mut out_psms = Vec::with_capacity(updated.len());
-    for (rec, relocated, is_err) in updated {
+    for (relocated, is_err) in flags {
         if is_err {
             stats.errors += 1;
         }
         if relocated {
             stats.relocated += 1;
         }
-        out_psms.push(rec);
     }
 
-    Ok((out_psms, stats))
+    Ok(stats)
 }
 
-fn generate_round1_combos(
-    prep: &PreparedPsm,
-    real_sites: &[usize],
-    decoy_sites: &[usize],
+/// Run the full two-stage LucXor pipeline over all PSMs in parallel.
+pub fn run_lucxor_batch<'a, F>(
+    psms: &[PsmRecord],
+    lookup_spectrum: F,
     config: &LucXorConfig,
-) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
-    let n = prep.seq.len();
-    let num_mods = prep.num_rps;
-    let perm_limit = if config.max_num_perm == 0 {
-        usize::MAX
-    } else {
-        config.max_num_perm
-    };
-    let real_combos = match combinations_bounded(real_sites, num_mods, perm_limit) {
-        Some(c) => c,
-        None => {
-            log::warn!(
-                target: "lucxor",
-                "skipping peptide '{}' ({} real sites, {} mods): exceeds max_num_perm={}",
-                prep.seq.unmodified_string(),
-                real_sites.len(),
-                num_mods,
-                config.max_num_perm
-            );
-            Vec::new()
+) -> Result<(Vec<PsmRecord>, LucXorRunStats), String>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    let mut updated = psms.to_vec();
+    let stats = run_lucxor_batch_in_place(&mut updated, lookup_spectrum, config)?;
+    Ok((updated, stats))
+}
+
+struct Round1ScoringContext<'a> {
+    n: usize,
+    max_z: i32,
+    cumsum: Vec<f64>,
+    total_unmod_mass: f64,
+    ox_prefix: Vec<usize>,
+    target_prefix: Vec<usize>,
+    total_targets: usize,
+    spec: &'a LucXorSpectrum,
+    charge_model: &'a ChargeModel,
+    config: &'a LucXorConfig,
+    nl_masses: &'a [f64],
+}
+
+struct Round1Scratch {
+    mod_prefix: Vec<usize>,
+    theo_mz: Vec<f64>,
+    ion_types: Vec<u8>,
+    match_scratch: MatchScratch,
+}
+
+impl Round1Scratch {
+    fn new(n: usize, max_z: i32) -> Self {
+        let cap = n
+            .saturating_mul(2)
+            .saturating_mul(max_z.max(1) as usize)
+            .min(16_384);
+        Self {
+            mod_prefix: vec![0usize; n + 1],
+            theo_mz: Vec::with_capacity(cap),
+            ion_types: Vec::with_capacity(cap),
+            match_scratch: MatchScratch::new(),
         }
+    }
+}
+
+#[inline]
+fn update_top2(top1: &mut f64, top2: &mut f64, count: &mut usize, score: f64) {
+    if *count == 0 {
+        *top1 = score;
+    } else if score.total_cmp(top1).is_gt() {
+        *top2 = *top1;
+        *top1 = score;
+    } else if *count == 1 || score.total_cmp(top2).is_gt() {
+        *top2 = score;
+    }
+    *count += 1;
+}
+
+fn score_combo(
+    ctx: &Round1ScoringContext<'_>,
+    scratch: &mut Round1Scratch,
+    sites: &[usize],
+    is_decoy: bool,
+) -> f64 {
+    let n = ctx.n;
+    let tol = if is_decoy {
+        ctx.config.fragment_mass_tolerance * 2.0
+    } else {
+        ctx.config.fragment_mass_tolerance
     };
-    let decoy_combos = if !prep.is_unambiguous {
-        match combinations_bounded(decoy_sites, num_mods, perm_limit) {
-            Some(c) => c,
-            None if config.max_num_perm > 0 && decoy_sites.len() >= num_mods => {
-                log::warn!(
-                    target: "lucxor",
-                    "subsampling decoy permutations for '{}' to max_num_perm={}",
-                    prep.seq.unmodified_string(),
-                    config.max_num_perm
-                );
-                let mut rng = crate::lucxor::config::SimpleRng::new(
-                    config.seed ^ (n as u64).wrapping_mul(0x9e37_79b9),
-                );
-                let mut seen: HashSet<Vec<usize>> =
-                    HashSet::with_capacity(config.max_num_perm.min(4096));
-                let mut sampled = Vec::with_capacity(config.max_num_perm.min(4096));
-                let max_attempts = config.max_num_perm.saturating_mul(4).min(100_000);
-                for _ in 0..max_attempts {
-                    if sampled.len() >= config.max_num_perm {
-                        break;
-                    }
-                    let mut idx = rng.sample_indices(decoy_sites.len(), num_mods);
-                    idx.sort_unstable();
-                    let combo: Vec<usize> = idx.into_iter().map(|i| decoy_sites[i]).collect();
-                    if seen.insert(combo.clone()) {
-                        sampled.push(combo);
+
+    scratch.mod_prefix.fill(0);
+    for &p in sites {
+        if p < n {
+            scratch.mod_prefix[p + 1] += 1;
+        }
+    }
+    for i in 1..=n {
+        scratch.mod_prefix[i] += scratch.mod_prefix[i - 1];
+    }
+    let total_mods = scratch.mod_prefix[n];
+
+    scratch.theo_mz.clear();
+    scratch.ion_types.clear();
+
+    let mod_mass = if is_decoy {
+        ctx.config.decoy_mass
+    } else {
+        PHOSPHO_MASS
+    };
+    let min_mz = ctx.config.min_mz;
+    for z in 1..ctx.max_z {
+        let zf = z as f64;
+        for i in 2..n {
+            let b_mods = scratch.mod_prefix[i] as f64;
+            let b_ox = ctx.ox_prefix[i] as f64;
+            let b_mass =
+                ctx.cumsum[i] + b_mods * mod_mass + b_ox * OXIDATION_MASS + PROTON_MASS * zf;
+            let b_mz = b_mass / zf;
+            if b_mz > min_mz {
+                scratch.theo_mz.push(b_mz);
+                scratch.ion_types.push(b'b');
+                if ctx.target_prefix[i] > 0 {
+                    for &nl in ctx.nl_masses {
+                        let nl_mz = (b_mass + nl) / zf;
+                        if nl_mz > min_mz {
+                            scratch.theo_mz.push(nl_mz);
+                            scratch.ion_types.push(b'b');
+                        }
                     }
                 }
-                sampled
             }
-            None => Vec::new(),
         }
-    } else {
-        Vec::new()
-    };
-    (real_combos, decoy_combos)
+        for i in 1..(n - 1) {
+            let y_mods = (total_mods - scratch.mod_prefix[i]) as f64;
+            let y_ox = (ctx.ox_prefix[n] - ctx.ox_prefix[i]) as f64;
+            let y_mass = (ctx.total_unmod_mass - ctx.cumsum[i])
+                + y_mods * mod_mass
+                + y_ox * OXIDATION_MASS
+                + WATER_MASS
+                + PROTON_MASS * zf;
+            let y_mz = y_mass / zf;
+            if y_mz > min_mz {
+                scratch.theo_mz.push(y_mz);
+                scratch.ion_types.push(b'y');
+                if (ctx.total_targets - ctx.target_prefix[i]) > 0 {
+                    for &nl in ctx.nl_masses {
+                        let nl_mz = (y_mass + nl) / zf;
+                        if nl_mz > min_mz {
+                            scratch.theo_mz.push(nl_mz);
+                            scratch.ion_types.push(b'y');
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if scratch.theo_mz.is_empty() {
+        return 0.0;
+    }
+
+    ctx.spec.match_ions_with_scratch(
+        &scratch.theo_mz,
+        &scratch.ion_types,
+        tol,
+        ctx.config.fragment_mass_unit_ppm,
+        &mut scratch.match_scratch,
+    );
+    scratch.match_scratch.touched.sort_unstable();
+
+    let mut total = 0.0f64;
+    for &peak_idx in &scratch.match_scratch.touched {
+        let itype = scratch.match_scratch.best_ion_type[peak_idx];
+        let mass_diff = scratch.match_scratch.best_mass_diff[peak_idx];
+        let norm_i = ctx.spec.norm_intensity[peak_idx];
+        let int_m = ctx.charge_model.log_density_int(itype, norm_i);
+        let int_u = ctx.charge_model.log_density_int(b'n', norm_i);
+        let dist_m = ctx.charge_model.log_density_dist(mass_diff);
+
+        let mut int_score = int_m - int_u;
+        let mut dist_score = dist_m;
+        if !int_score.is_finite() {
+            int_score = 0.0;
+        }
+        if !dist_score.is_finite() {
+            dist_score = 0.0;
+        }
+        total += (int_score + dist_score).max(0.0);
+    }
+    total
+}
+
+fn empty_round1_outcome() -> Round1Outcome {
+    Round1Outcome {
+        delta_score_r1: 0.0,
+        is_decoy_r1: false,
+        has_real_perms: false,
+        best_sites: Vec::new(),
+        pep_score: 0.0,
+        delta_score_r2: 0.0,
+        site_scores: BTreeMap::new(),
+    }
 }
 
 fn score_psm_round1(
     prep: &PreparedPsm,
+    spec: &LucXorSpectrum,
     charge_model: &ChargeModel,
     config: &LucXorConfig,
     target_aas: &HashSet<u8>,
@@ -507,12 +671,9 @@ fn score_psm_round1(
 ) -> Round1Outcome {
     let n = prep.seq.len();
     let num_mods = prep.num_rps;
-    if n < 2 || num_mods == 0 || prep.charge < 2 {
-        return Round1Outcome {
-            real_perms: Vec::new(),
-            delta_score_r1: 0.0,
-            is_decoy_r1: false,
-        };
+    let max_z = prep.charge.min(config.max_charge_state.max(2));
+    if n < 2 || num_mods == 0 || prep.charge < 2 || max_z < 2 {
+        return empty_round1_outcome();
     }
 
     let mut cumsum = vec![0.0f64; n + 1];
@@ -530,219 +691,162 @@ fn score_psm_round1(
     }
 
     let mut target_prefix = vec![0usize; n + 1];
-    for (i, &aa) in prep.seq.residues.iter().enumerate() {
-        let is_t = target_aas.contains(&aa.to_ascii_uppercase());
-        target_prefix[i + 1] = target_prefix[i] + usize::from(is_t);
-    }
-    let total_targets = target_prefix[n];
-
     let mut real_sites = Vec::new();
     let mut decoy_sites = Vec::new();
     for (i, &aa) in prep.seq.residues.iter().enumerate() {
-        if target_aas.contains(&aa.to_ascii_uppercase()) {
+        let is_t = target_aas.contains(&aa.to_ascii_uppercase());
+        target_prefix[i + 1] = target_prefix[i] + usize::from(is_t);
+        if is_t {
             real_sites.push(i);
         } else {
             decoy_sites.push(i);
         }
     }
+    let total_targets = target_prefix[n];
 
-    let max_z = prep.charge.min(config.max_charge_state.max(2));
-    if max_z < 2 {
-        return Round1Outcome {
-            real_perms: Vec::new(),
-            delta_score_r1: 0.0,
-            is_decoy_r1: false,
-        };
-    }
-
-    let (real_combos, decoy_combos) =
-        generate_round1_combos(prep, &real_sites, &decoy_sites, config);
-
-    let score_combo = |sites: &[usize], is_decoy: bool| -> f64 {
-        let tol = if is_decoy {
-            config.fragment_mass_tolerance * 2.0
-        } else {
-            config.fragment_mass_tolerance
-        };
-
-        let mut mod_prefix = vec![0usize; n + 1];
-        for &p in sites {
-            if p < n {
-                for slot in &mut mod_prefix[p + 1..] {
-                    *slot += 1;
-                }
-            }
-        }
-        let total_mods = mod_prefix[n];
-
-        let mut theo_mz = Vec::with_capacity(
-            n.saturating_mul(2)
-                .saturating_mul(max_z as usize)
-                .min(16_384),
-        );
-        let mut ion_types = Vec::with_capacity(
-            n.saturating_mul(2)
-                .saturating_mul(max_z as usize)
-                .min(16_384),
-        );
-
-        let mod_mass = if is_decoy {
-            config.decoy_mass
-        } else {
-            PHOSPHO_MASS
-        };
-        for z in 1..max_z {
-            let zf = z as f64;
-            for i in 2..n {
-                let b_mods = mod_prefix[i] as f64;
-                let b_ox = ox_prefix[i] as f64;
-                let b_mass =
-                    cumsum[i] + b_mods * mod_mass + b_ox * OXIDATION_MASS + PROTON_MASS * zf;
-                let b_mz = b_mass / zf;
-                if b_mz > config.min_mz {
-                    theo_mz.push(b_mz);
-                    ion_types.push(b'b');
-                    if target_prefix[i] > 0 {
-                        for &nl in nl_masses {
-                            let nl_mz = (b_mass + nl) / zf;
-                            if nl_mz > config.min_mz {
-                                theo_mz.push(nl_mz);
-                                ion_types.push(b'b');
-                            }
-                        }
-                    }
-                }
-            }
-            for i in 1..(n - 1) {
-                let y_mods = (total_mods - mod_prefix[i]) as f64;
-                let y_ox = (ox_prefix[n] - ox_prefix[i]) as f64;
-                let y_mass = (total_unmod_mass - cumsum[i])
-                    + y_mods * mod_mass
-                    + y_ox * OXIDATION_MASS
-                    + WATER_MASS
-                    + PROTON_MASS * zf;
-                let y_mz = y_mass / zf;
-                if y_mz > config.min_mz {
-                    theo_mz.push(y_mz);
-                    ion_types.push(b'y');
-                    if (total_targets - target_prefix[i]) > 0 {
-                        for &nl in nl_masses {
-                            let nl_mz = (y_mass + nl) / zf;
-                            if nl_mz > config.min_mz {
-                                theo_mz.push(nl_mz);
-                                ion_types.push(b'y');
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if theo_mz.is_empty() {
-            return 0.0;
-        }
-
-        let matched =
-            prep.spectrum
-                .match_ions(&theo_mz, &ion_types, tol, config.fragment_mass_unit_ppm);
-
-        let mut total = 0.0f64;
-        for (orig_idx, itype, mass_diff) in matched {
-            let norm_i = prep.spectrum.norm_intensity[orig_idx];
-            let int_m = charge_model.log_density_int(itype, norm_i);
-            let int_u = charge_model.log_density_int(b'n', norm_i);
-            let dist_m = charge_model.log_density_dist(mass_diff);
-
-            let mut int_score = int_m - int_u;
-            let mut dist_score = dist_m;
-            if !int_score.is_finite() {
-                int_score = 0.0;
-            }
-            if !dist_score.is_finite() {
-                dist_score = 0.0;
-            }
-            let ps = (int_score + dist_score).max(0.0);
-            total += ps;
-        }
-        total
-    };
-
-    let real_perms: Vec<(Vec<usize>, f64)> = real_combos
-        .into_iter()
-        .map(|sites| {
-            let s = score_combo(&sites, false);
-            (sites, s)
-        })
-        .collect();
-    let decoy_perms: Vec<(Vec<usize>, f64)> = decoy_combos
-        .into_iter()
-        .map(|sites| {
-            let s = score_combo(&sites, true);
-            (sites, s)
-        })
-        .collect();
-
-    if real_perms.is_empty() {
-        return Round1Outcome {
-            real_perms,
-            delta_score_r1: 0.0,
-            is_decoy_r1: false,
-        };
-    }
-
-    let mut all_scores: Vec<f64> = real_perms.iter().map(|x| x.1).collect();
-    if !prep.is_unambiguous {
-        all_scores.extend(decoy_perms.iter().map(|x| x.1));
-    }
-    all_scores.sort_by(|a, b| b.total_cmp(a));
-
-    let top_score = all_scores[0];
-    let delta_score_r1 = if prep.is_unambiguous || all_scores.len() == 1 {
-        top_score
+    const UNBOUNDED_SAFETY_CAP: u64 = 1_000_000;
+    let perm_limit = if config.max_num_perm == 0 {
+        UNBOUNDED_SAFETY_CAP
     } else {
-        top_score - all_scores[1]
+        config.max_num_perm as u64
+    };
+    let real_total = binomial_coeff_u64(real_sites.len(), num_mods);
+    if real_total == 0 {
+        return empty_round1_outcome();
+    }
+    if real_total > perm_limit {
+        log::warn!(
+            target: "lucxor",
+            "skipping peptide '{}' ({} real sites, {} mods): exceeds max_num_perm={}",
+            prep.seq.unmodified_string(),
+            real_sites.len(),
+            num_mods,
+            config.max_num_perm
+        );
+        return empty_round1_outcome();
+    }
+
+    let ctx = Round1ScoringContext {
+        n,
+        max_z,
+        cumsum,
+        total_unmod_mass,
+        ox_prefix,
+        target_prefix,
+        total_targets,
+        spec,
+        charge_model,
+        config,
+        nl_masses,
+    };
+    let mut scratch = Round1Scratch::new(n, max_z);
+
+    let mut all_top1 = 0.0f64;
+    let mut all_top2 = 0.0f64;
+    let mut all_count = 0usize;
+    let mut real_top1 = 0.0f64;
+    let mut real_top2 = 0.0f64;
+    let mut real_count = 0usize;
+    let mut best_real_strict = f64::NEG_INFINITY;
+    let mut best_sites: Vec<usize> = Vec::with_capacity(num_mods);
+    let mut best_with: Vec<Option<f64>> = vec![None; real_sites.len()];
+    let mut best_without: Vec<Option<f64>> = vec![None; real_sites.len()];
+
+    for_each_combination(&real_sites, num_mods, |sites| {
+        let s = score_combo(&ctx, &mut scratch, sites, false);
+        update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+        update_top2(&mut real_top1, &mut real_top2, &mut real_count, s);
+        if real_count == 1 || s > best_real_strict {
+            best_real_strict = s;
+            best_sites.clear();
+            best_sites.extend_from_slice(sites);
+        }
+        let mut ci = 0usize;
+        for (j, &site_pos) in real_sites.iter().enumerate() {
+            if ci < sites.len() && sites[ci] == site_pos {
+                best_with[j] = Some(best_with[j].map_or(s, |cur| cur.max(s)));
+                ci += 1;
+            } else {
+                best_without[j] = Some(best_without[j].map_or(s, |cur| cur.max(s)));
+            }
+        }
+    });
+
+    if !prep.is_unambiguous && decoy_sites.len() >= num_mods {
+        let decoy_total = binomial_coeff_u64(decoy_sites.len(), num_mods);
+        if decoy_total <= perm_limit {
+            for_each_combination(&decoy_sites, num_mods, |sites| {
+                let s = score_combo(&ctx, &mut scratch, sites, true);
+                update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+            });
+        } else if config.max_num_perm > 0 {
+            log::warn!(
+                target: "lucxor",
+                "subsampling decoy permutations for '{}' to max_num_perm={}",
+                prep.seq.unmodified_string(),
+                config.max_num_perm
+            );
+            let mut rng = crate::lucxor::config::SimpleRng::new(
+                config.seed ^ (n as u64).wrapping_mul(0x9e37_79b9),
+            );
+            let mut seen: HashSet<Vec<usize>> =
+                HashSet::with_capacity(config.max_num_perm.min(4096));
+            let max_attempts = config.max_num_perm.saturating_mul(4).min(100_000);
+            for _ in 0..max_attempts {
+                if seen.len() >= config.max_num_perm {
+                    break;
+                }
+                let mut idx = rng.sample_indices(decoy_sites.len(), num_mods);
+                idx.sort_unstable();
+                let combo: Vec<usize> = idx.into_iter().map(|i| decoy_sites[i]).collect();
+                if seen.insert(combo.clone()) {
+                    let s = score_combo(&ctx, &mut scratch, &combo, true);
+                    update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+                }
+            }
+        }
+    }
+
+    let delta_score_r1 = if prep.is_unambiguous || all_count <= 1 {
+        all_top1
+    } else {
+        all_top1 - all_top2
+    };
+    let best_is_real = prep.is_unambiguous || round_6(real_top1) == round_6(all_top1);
+    let delta_score_r2 = if prep.is_unambiguous || real_count <= 1 {
+        real_top1
+    } else {
+        real_top1 - real_top2
     };
 
-    let top_rounded = round_6(top_score);
-    let best_is_real =
-        prep.is_unambiguous || real_perms.iter().any(|(_, s)| round_6(*s) == top_rounded);
-    let is_decoy_r1 = !best_is_real;
+    let mut site_scores = BTreeMap::new();
+    for (j, &site_pos) in real_sites.iter().enumerate() {
+        if let Some(bw) = best_with[j] {
+            let val = match best_without[j] {
+                None => bw,
+                Some(bwo) => bw - bwo,
+            };
+            site_scores.insert(site_pos + 1, val);
+        }
+    }
 
     Round1Outcome {
-        real_perms,
         delta_score_r1,
-        is_decoy_r1,
+        is_decoy_r1: !best_is_real,
+        has_real_perms: real_count > 0,
+        best_sites,
+        pep_score: real_top1,
+        delta_score_r2,
+        site_scores,
     }
 }
 
-fn finalize_round2(
-    prep: &PreparedPsm,
-    real_perms: &[(Vec<usize>, f64)],
-) -> (PeptideSequence, f64, f64, BTreeMap<usize, f64>) {
-    if real_perms.is_empty() {
-        return (prep.seq.clone(), 0.0, 0.0, BTreeMap::new());
+fn build_localized_sequence(prep: &PreparedPsm, r1: &Round1Outcome) -> PeptideSequence {
+    if !r1.has_real_perms {
+        return prep.seq.clone();
     }
-
-    let mut scores: Vec<f64> = real_perms.iter().map(|x| x.1).collect();
-    scores.sort_by(|a, b| b.total_cmp(a));
-
-    let pep_score = scores[0];
-    let delta_score = if prep.is_unambiguous || scores.len() == 1 {
-        pep_score
-    } else {
-        pep_score - scores[1]
-    };
-
-    let mut best_idx = 0usize;
-    for i in 1..real_perms.len() {
-        if real_perms[i].1 > real_perms[best_idx].1 {
-            best_idx = i;
-        }
-    }
-    let best_sites = &real_perms[best_idx].0;
-
     let mut localized = prep.seq.without_target_phospho(true);
-    for &pos in best_sites {
+    for &pos in &r1.best_sites {
         let aa = localized.residues[pos].to_ascii_uppercase();
         localized.add_residue_mod(
             pos,
@@ -753,34 +857,7 @@ fn finalize_round2(
             },
         );
     }
-
-    let mut all_sites: HashSet<usize> = HashSet::new();
-    for (sites, _) in real_perms {
-        for &s in sites {
-            all_sites.insert(s);
-        }
-    }
-    let mut site_scores = BTreeMap::new();
-    for s in all_sites {
-        let mut best_with: Option<f64> = None;
-        let mut best_without: Option<f64> = None;
-        for (sites, sc) in real_perms {
-            if sites.contains(&s) {
-                best_with = Some(best_with.map_or(*sc, |cur| cur.max(*sc)));
-            } else {
-                best_without = Some(best_without.map_or(*sc, |cur| cur.max(*sc)));
-            }
-        }
-        if let Some(bw) = best_with {
-            let val = match best_without {
-                None => bw,
-                Some(bwo) => bw - bwo,
-            };
-            site_scores.insert(s + 1, val);
-        }
-    }
-
-    (localized, pep_score, delta_score, site_scores)
+    localized
 }
 
 #[inline]

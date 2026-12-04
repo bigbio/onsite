@@ -11,6 +11,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use onsite_core::psm::{ProteinRecord, PsmRecord};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rayon::prelude::*;
 
 use crate::idparquet::codec::{
     bool_at_any, extract_additional_scores, extract_metavalues, extract_modifications,
@@ -169,7 +170,14 @@ pub fn read_idparquet<P: AsRef<Path>>(path: P) -> Result<IdParquetDataset, IdPar
     }
 
     let cols = PsmColumns::from_batch(&batch);
-    let psms = (0..n_rows).map(|row| cols.extract_row(row)).collect();
+    let psms: Vec<PsmRecord> = if n_rows >= 2048 {
+        (0..n_rows)
+            .into_par_iter()
+            .map(|row| cols.extract_row(row))
+            .collect()
+    } else {
+        (0..n_rows).map(|row| cols.extract_row(row)).collect()
+    };
 
     let mut companion_snapshots: HashMap<String, Vec<u8>> = HashMap::new();
     let mut proteins = Vec::new();

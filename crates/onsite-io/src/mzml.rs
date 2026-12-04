@@ -23,6 +23,8 @@ use thiserror::Error;
 
 /// Maximum decompressed size permitted for a single binary array (64 MiB = 8M f64 peaks).
 const MAX_ARRAY_BYTES: u64 = 64 * 1024 * 1024;
+/// Number of spectra buffered before dispatching a parallel base64+zlib decode batch.
+const DECODE_BATCH_SIZE: usize = 512;
 
 #[derive(Debug, Error)]
 pub enum MzmlError {
@@ -72,7 +74,7 @@ struct RawBinaryArray {
     precision: FloatPrecision,
     compression: Compression,
     unsupported_encoding: Option<String>,
-    b64: String,
+    b64: Vec<u8>,
 }
 
 struct RawSpectrum {
@@ -132,18 +134,13 @@ fn attr_unescaped(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 }
 
 impl SpectrumStore {
-    /// Load an mzML file. If `ms_level_filter` is `Some(2)`, binary arrays are only
-    /// decoded for MS2 spectra while metadata is still indexed.
+    /// Load an mzML file. If `ms_level_filter` is `Some(2)`, only MS2 spectra are decoded
+    /// and retained in the store (streaming in bounded batches to cap peak RSS).
     pub fn from_mzml<P: AsRef<Path>>(
         path: P,
         ms_level_filter: Option<u8>,
     ) -> Result<Self, MzmlError> {
-        let raw_spectra = read_raw_mzml_spectra(path.as_ref(), ms_level_filter)?;
-        let spectra: Result<Vec<Spectrum>, MzmlError> = raw_spectra
-            .into_par_iter()
-            .map(|raw| decode_raw_spectrum(raw, ms_level_filter))
-            .collect();
-        let spectra = spectra?;
+        let spectra = read_and_decode_mzml_spectra(path.as_ref(), ms_level_filter)?;
         Ok(index_spectra(spectra, ms_level_filter))
     }
 
@@ -263,17 +260,17 @@ fn apply_cv_param(
     }
 }
 
-fn decode_binary_array(arr: &RawBinaryArray) -> Result<Vec<f64>, MzmlError> {
+fn decode_binary_bytes(arr: &RawBinaryArray) -> Result<Vec<u8>, MzmlError> {
     if let Some(ref enc) = arr.unsupported_encoding {
         return Err(MzmlError::UnsupportedEncoding(enc.clone()));
     }
     let raw_bytes = base64::engine::general_purpose::STANDARD.decode(&arr.b64)?;
-    let bytes = match arr.compression {
+    match arr.compression {
         Compression::None => {
             if raw_bytes.len() as u64 > MAX_ARRAY_BYTES {
                 return Err(MzmlError::ArrayTooLarge(MAX_ARRAY_BYTES));
             }
-            raw_bytes
+            Ok(raw_bytes)
         }
         Compression::Zlib => {
             let dec = ZlibDecoder::new(raw_bytes.as_slice());
@@ -283,52 +280,85 @@ fn decode_binary_array(arr: &RawBinaryArray) -> Result<Vec<f64>, MzmlError> {
             if out.len() as u64 > MAX_ARRAY_BYTES {
                 return Err(MzmlError::ArrayTooLarge(MAX_ARRAY_BYTES));
             }
-            out
-        }
-    };
-
-    match arr.precision {
-        FloatPrecision::F64 => {
-            let (chunks, rem) = bytes.as_chunks::<8>();
-            if !rem.is_empty() {
-                return Err(MzmlError::InvalidMzml(format!(
-                    "truncated 64-bit binary array ({} bytes)",
-                    bytes.len()
-                )));
-            }
-            let mut out = Vec::with_capacity(chunks.len());
-            for chunk in chunks {
-                out.push(f64::from_le_bytes(*chunk));
-            }
-            Ok(out)
-        }
-        FloatPrecision::F32 => {
-            let (chunks, rem) = bytes.as_chunks::<4>();
-            if !rem.is_empty() {
-                return Err(MzmlError::InvalidMzml(format!(
-                    "truncated 32-bit binary array ({} bytes)",
-                    bytes.len()
-                )));
-            }
-            let mut out = Vec::with_capacity(chunks.len());
-            for chunk in chunks {
-                out.push(f32::from_le_bytes(*chunk) as f64);
-            }
             Ok(out)
         }
     }
 }
 
-fn read_raw_mzml_spectra(
+fn byte_array_len(bytes: &[u8], precision: FloatPrecision) -> Result<usize, MzmlError> {
+    match precision {
+        FloatPrecision::F64 => {
+            if !bytes.len().is_multiple_of(8) {
+                return Err(MzmlError::InvalidMzml(format!(
+                    "truncated 64-bit binary array ({} bytes)",
+                    bytes.len()
+                )));
+            }
+            Ok(bytes.len() / 8)
+        }
+        FloatPrecision::F32 => {
+            if !bytes.len().is_multiple_of(4) {
+                return Err(MzmlError::InvalidMzml(format!(
+                    "truncated 32-bit binary array ({} bytes)",
+                    bytes.len()
+                )));
+            }
+            Ok(bytes.len() / 4)
+        }
+    }
+}
+
+#[inline]
+fn read_float_at(bytes: &[u8], idx: usize, precision: FloatPrecision) -> f64 {
+    match precision {
+        FloatPrecision::F64 => {
+            let o = idx * 8;
+            f64::from_le_bytes([
+                bytes[o],
+                bytes[o + 1],
+                bytes[o + 2],
+                bytes[o + 3],
+                bytes[o + 4],
+                bytes[o + 5],
+                bytes[o + 6],
+                bytes[o + 7],
+            ])
+        }
+        FloatPrecision::F32 => {
+            let o = idx * 4;
+            f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]) as f64
+        }
+    }
+}
+
+fn flush_decode_batch(
+    batch: &mut Vec<RawSpectrum>,
+    ms_level_filter: Option<u8>,
+    out: &mut Vec<Spectrum>,
+) -> Result<(), MzmlError> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let work = std::mem::replace(batch, Vec::with_capacity(DECODE_BATCH_SIZE));
+    let decoded: Result<Vec<Spectrum>, MzmlError> = work
+        .into_par_iter()
+        .map(|raw| decode_raw_spectrum(raw, ms_level_filter))
+        .collect();
+    out.extend(decoded?);
+    Ok(())
+}
+
+fn read_and_decode_mzml_spectra(
     path: &Path,
     ms_level_filter: Option<u8>,
-) -> Result<Vec<RawSpectrum>, MzmlError> {
+) -> Result<Vec<Spectrum>, MzmlError> {
     let file = File::open(path)?;
     let mut reader = Reader::from_reader(BufReader::with_capacity(256 * 1024, file));
     reader.config_mut().trim_text(true);
 
     let mut buf = Vec::with_capacity(64 * 1024);
-    let mut raw_spectra: Vec<RawSpectrum> = Vec::with_capacity(8192);
+    let mut raw_batch: Vec<RawSpectrum> = Vec::with_capacity(DECODE_BATCH_SIZE);
+    let mut decoded_spectra: Vec<Spectrum> = Vec::with_capacity(4096);
     let mut param_groups: HashMap<String, Vec<CvParamEntry>> = HashMap::new();
 
     let mut saw_root = false;
@@ -375,7 +405,7 @@ fn read_raw_mzml_spectra(
                             precision: FloatPrecision::F64,
                             compression: Compression::None,
                             unsupported_encoding: None,
-                            b64: String::new(),
+                            b64: Vec::new(),
                         });
                     }
                     "binary" if in_binary_array => in_binary = true,
@@ -425,7 +455,7 @@ fn read_raw_mzml_spectra(
             },
             Ok(Event::Text(e)) if in_binary => {
                 append_binary_payload(
-                    e.as_ref(),
+                    e.as_ref().as_bytes(),
                     cur_spec.as_ref(),
                     cur_bin.as_mut(),
                     ms_level_filter,
@@ -433,7 +463,7 @@ fn read_raw_mzml_spectra(
             }
             Ok(Event::CData(e)) if in_binary => {
                 append_binary_payload(
-                    e.as_ref(),
+                    e.as_ref().as_bytes(),
                     cur_spec.as_ref(),
                     cur_bin.as_mut(),
                     ms_level_filter,
@@ -477,7 +507,19 @@ fn read_raw_mzml_spectra(
                         in_binary = false;
                         in_selected_ion = false;
                         if let Some(spec) = cur_spec.take() {
-                            raw_spectra.push(spec);
+                            let keep = ms_level_filter
+                                .map(|lvl| spec.ms_level == lvl)
+                                .unwrap_or(true);
+                            if keep {
+                                raw_batch.push(spec);
+                                if raw_batch.len() >= DECODE_BATCH_SIZE {
+                                    flush_decode_batch(
+                                        &mut raw_batch,
+                                        ms_level_filter,
+                                        &mut decoded_spectra,
+                                    )?;
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -505,11 +547,12 @@ fn read_raw_mzml_spectra(
             "unexpected EOF inside unclosed XML element".to_string(),
         ));
     }
-    Ok(raw_spectra)
+    flush_decode_batch(&mut raw_batch, ms_level_filter, &mut decoded_spectra)?;
+    Ok(decoded_spectra)
 }
 
 fn append_binary_payload(
-    txt: &str,
+    bytes: &[u8],
     cur_spec: Option<&RawSpectrum>,
     cur_bin: Option<&mut RawBinaryArray>,
     ms_level_filter: Option<u8>,
@@ -521,13 +564,123 @@ fn append_binary_payload(
         if want_decode {
             if let Some(bin) = cur_bin {
                 if matches!(bin.kind, ArrayKind::Mz | ArrayKind::Intensity) {
-                    for b in txt.bytes() {
-                        if !b.is_ascii_whitespace() {
-                            bin.b64.push(b as char);
+                    if !bytes.iter().any(|b| b.is_ascii_whitespace()) {
+                        bin.b64.extend_from_slice(bytes);
+                    } else {
+                        bin.b64.reserve(bytes.len());
+                        for &b in bytes {
+                            if !b.is_ascii_whitespace() {
+                                bin.b64.push(b);
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+fn apply_cv_param_zero_alloc(
+    e: &BytesStart<'_>,
+    spec: Option<&mut RawSpectrum>,
+    bin: Option<&mut RawBinaryArray>,
+    in_binary_array: bool,
+    in_selected_ion: bool,
+) {
+    let mut acc_val: Option<std::borrow::Cow<'_, str>> = None;
+    let mut val_str: Option<std::borrow::Cow<'_, str>> = None;
+    let mut unit_acc: Option<std::borrow::Cow<'_, str>> = None;
+    let mut unit_name: Option<std::borrow::Cow<'_, str>> = None;
+
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref() {
+            "accession" => acc_val = Some(attr.value),
+            "value" => val_str = Some(attr.value),
+            "unitAccession" => unit_acc = Some(attr.value),
+            "unitName" => unit_name = Some(attr.value),
+            _ => {}
+        }
+    }
+    let Some(acc_cow) = acc_val else {
+        return;
+    };
+    let acc = acc_cow.as_ref();
+
+    if in_binary_array {
+        if let Some(b) = bin {
+            match acc {
+                "MS:1000514" => b.kind = ArrayKind::Mz,
+                "MS:1000515" => b.kind = ArrayKind::Intensity,
+                "MS:1000521" => b.precision = FloatPrecision::F32,
+                "MS:1000523" => b.precision = FloatPrecision::F64,
+                "MS:1000574" => b.compression = Compression::Zlib,
+                "MS:1000576" => b.compression = Compression::None,
+                "MS:1002312" | "MS:1002313" | "MS:1002314" | "MS:1002746" | "MS:1002747"
+                | "MS:1002748" | "MS:1003088" | "MS:1003089" | "MS:1003090" | "MS:1003780"
+                | "MS:1003781" | "MS:1003782" | "MS:1003783" | "MS:1003784" | "MS:1003785"
+                | "MS:1003786" | "MS:1003787" | "MS:1003788" | "MS:1003789" | "MS:1000519"
+                | "MS:1000520" | "MS:1000522" => {
+                    b.unsupported_encoding = Some(acc.to_string());
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
+    if let Some(s) = spec {
+        match acc {
+            "MS:1000511" => {
+                if let Some(vs) = val_str.as_deref() {
+                    if let Ok(lvl) = vs.parse::<u8>() {
+                        s.ms_level = lvl;
+                    }
+                }
+            }
+            "MS:1000016" => {
+                if let Some(vs) = val_str.as_deref() {
+                    if let Ok(rt) = vs.parse::<f64>() {
+                        if rt.is_finite() {
+                            let ua = unit_acc.as_deref().unwrap_or("");
+                            let un = unit_name.as_deref().unwrap_or("");
+                            s.rt_seconds = if ua == "UO:0000031"
+                                || un.eq_ignore_ascii_case("minute")
+                                || un.to_ascii_lowercase().contains("minute")
+                            {
+                                rt * 60.0
+                            } else if ua == "UO:0000028"
+                                || un.to_ascii_lowercase().contains("millisecond")
+                            {
+                                rt / 1000.0
+                            } else if ua == "UO:0000032" || un.to_ascii_lowercase().contains("hour")
+                            {
+                                rt * 3600.0
+                            } else {
+                                rt
+                            };
+                        }
+                    }
+                }
+            }
+            "MS:1000744" if in_selected_ion && s.precursor_mz.is_none() => {
+                if let Some(vs) = val_str.as_deref() {
+                    if let Ok(mz) = vs.parse::<f64>() {
+                        if mz.is_finite() && mz > 0.0 {
+                            s.precursor_mz = Some(mz);
+                        }
+                    }
+                }
+            }
+            "MS:1000041" if in_selected_ion && s.precursor_charge.is_none() => {
+                if let Some(vs) = val_str.as_deref() {
+                    if let Ok(z) = vs.parse::<i32>() {
+                        if z > 0 {
+                            s.precursor_charge = Some(z);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -541,11 +694,10 @@ fn handle_cv_param_element(
     in_binary_array: bool,
     in_selected_ion: bool,
 ) {
-    let cv = parse_cv_param(e);
     if let Some((_, ref mut list)) = cur_param_group.as_mut() {
-        list.push(cv);
+        list.push(parse_cv_param(e));
     } else if in_spectrum {
-        apply_cv_param(&cv, cur_spec, cur_bin, in_binary_array, in_selected_ion);
+        apply_cv_param_zero_alloc(e, cur_spec, cur_bin, in_binary_array, in_selected_ion);
     }
 }
 
@@ -583,27 +735,26 @@ fn decode_raw_spectrum(
         if let Some(enc) = raw.unsupported_encoding {
             return Err(MzmlError::UnsupportedEncoding(enc));
         }
-        let mzs = match raw.mz_array {
-            Some(ref arr) if !arr.b64.is_empty() => decode_binary_array(arr)?,
-            _ => Vec::new(),
+        let (mz_bytes, mz_prec) = match raw.mz_array {
+            Some(ref arr) if !arr.b64.is_empty() => (decode_binary_bytes(arr)?, arr.precision),
+            _ => (Vec::new(), FloatPrecision::F64),
         };
-        let ints = match raw.int_array {
-            Some(ref arr) if !arr.b64.is_empty() => decode_binary_array(arr)?,
-            _ => Vec::new(),
+        let (int_bytes, int_prec) = match raw.int_array {
+            Some(ref arr) if !arr.b64.is_empty() => (decode_binary_bytes(arr)?, arr.precision),
+            _ => (Vec::new(), FloatPrecision::F64),
         };
-        if mzs.len() != ints.len() {
+        let mz_len = byte_array_len(&mz_bytes, mz_prec)?;
+        let int_len = byte_array_len(&int_bytes, int_prec)?;
+        if mz_len != int_len {
             return Err(MzmlError::InvalidMzml(format!(
-                "spectrum '{}' has mismatched m/z ({}) and intensity ({}) array lengths",
+                "spectrum '{}' has mismatched m/z ({mz_len}) and intensity ({int_len}) array lengths",
                 raw.native_id,
-                mzs.len(),
-                ints.len()
             )));
         }
-        let n = mzs.len().min(ints.len());
-        let mut peaks = Vec::with_capacity(n);
-        for i in 0..n {
-            let mz = mzs[i];
-            let intensity = ints[i];
+        let mut peaks = Vec::with_capacity(mz_len);
+        for i in 0..mz_len {
+            let mz = read_float_at(&mz_bytes, i, mz_prec);
+            let intensity = read_float_at(&int_bytes, i, int_prec);
             if mz.is_finite() && intensity.is_finite() && mz >= 0.0 && intensity >= 0.0 {
                 peaks.push(Peak { mz, intensity });
             }
@@ -663,8 +814,8 @@ pub fn extract_scan_number(native_id: &str) -> Option<i32> {
                 && native_id.as_bytes()[pos - 1] != b'_');
         if boundary_ok {
             let rest = &native_id[pos + key.len()..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(v) = digits.parse::<i32>() {
+            let end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if let Ok(v) = rest[..end].parse::<i32>() {
                 return Some(v);
             }
         }

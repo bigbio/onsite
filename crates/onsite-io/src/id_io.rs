@@ -6,8 +6,8 @@ use onsite_core::psm::{ProteinRecord, PsmRecord};
 use thiserror::Error;
 
 use crate::idparquet::{
-    read_idparquet, write_idparquet_from_scratch, write_idparquet_updated, IdParquetDataset,
-    IdParquetError,
+    read_idparquet, write_idparquet_from_scratch, write_idparquet_updated_with_fallback,
+    IdParquetDataset, IdParquetError,
 };
 use crate::idxml::{read_idxml, write_idxml, IdXmlError};
 use crate::mzid::{read_mzid, write_mzid, MzidError};
@@ -107,12 +107,14 @@ pub fn read_identifications<P: AsRef<Path>>(path: P) -> Result<IdDataset, IdIoEr
     let fmt = detect_format(&path)?;
     match fmt {
         IdFormat::IdParquet => {
-            let ds = read_idparquet(&path)?;
+            let mut ds = read_idparquet(&path)?;
+            let psms = std::mem::take(&mut ds.psms);
+            let proteins = std::mem::take(&mut ds.proteins);
             Ok(IdDataset {
                 format: IdFormat::IdParquet,
                 source_path: ds.source_dir.clone(),
-                psms: ds.psms.clone(),
-                proteins: ds.proteins.clone(),
+                psms,
+                proteins,
                 source_idparquet: Some(ds),
             })
         }
@@ -152,7 +154,12 @@ pub fn write_identifications<P: AsRef<Path>>(
     match out_fmt {
         IdFormat::IdParquet => {
             if let Some(ref src) = dataset.source_idparquet {
-                Ok(write_idparquet_updated(&out_path, src, updated_psms)?)
+                Ok(write_idparquet_updated_with_fallback(
+                    &out_path,
+                    src,
+                    &dataset.psms,
+                    updated_psms,
+                )?)
             } else {
                 Ok(write_idparquet_from_scratch(
                     &out_path,

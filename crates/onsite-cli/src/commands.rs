@@ -8,12 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use onsite_core::ascore::{run_ascore_batch, AScoreConfig};
+use onsite_core::ascore::{run_ascore_batch, run_ascore_batch_in_place, AScoreConfig};
 use onsite_core::decoy_flr::{compute_decoy_flr, format_curve_csv, sites_at_flr, LocalizationTool};
 use onsite_core::lucxor::config::{FragmentMethod, LucXorConfig};
-use onsite_core::lucxor::run_lucxor_batch;
+use onsite_core::lucxor::{run_lucxor_batch, run_lucxor_batch_in_place};
 use onsite_core::merge::merge_algorithm_results;
-use onsite_core::phosphors::{run_phosphors_batch, PhosphoRSConfig};
+use onsite_core::phosphors::{run_phosphors_batch, run_phosphors_batch_in_place, PhosphoRSConfig};
 use onsite_core::psm::PsmRecord;
 use onsite_io::{
     detect_output_format, read_identifications, write_identifications, IdDataset, SpectrumStore,
@@ -273,7 +273,7 @@ pub(crate) fn run_ascore(args: CommonArgs) -> Result<(), Box<dyn std::error::Err
     let t0 = Instant::now();
     let n_threads = configure_threads(args.threads);
     log::debug!(target: "run", "AScore with {n_threads} thread(s)");
-    let (store, dataset) = load_inputs(&args.in_file, &args.id_file)?;
+    let (store, mut dataset) = load_inputs(&args.in_file, &args.id_file)?;
 
     let cfg = AScoreConfig {
         fragment_mass_tolerance: args.fragment_mass_tolerance,
@@ -283,13 +283,15 @@ pub(crate) fn run_ascore(args: CommonArgs) -> Result<(), Box<dyn std::error::Err
     };
 
     let t_run = Instant::now();
-    let (updated, stats) = run_ascore_batch(
-        &dataset.psms,
+    let stats = run_ascore_batch_in_place(
+        &mut dataset.psms,
         |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
         &cfg,
     );
     let score_secs = t_run.elapsed().as_secs_f64();
+    drop(store);
 
+    let updated = std::mem::take(&mut dataset.psms);
     let out_dir = write_identifications(&args.out_file, &dataset, &updated)?;
     log::info!(
         target: "summary",
@@ -325,7 +327,7 @@ pub(crate) fn run_phosphors(args: CommonArgs) -> Result<(), Box<dyn std::error::
     let t0 = Instant::now();
     let n_threads = configure_threads(args.threads);
     log::debug!(target: "run", "PhosphoRS with {n_threads} thread(s)");
-    let (store, dataset) = load_inputs(&args.in_file, &args.id_file)?;
+    let (store, mut dataset) = load_inputs(&args.in_file, &args.id_file)?;
 
     let cfg = PhosphoRSConfig {
         fragment_tolerance: args.fragment_mass_tolerance,
@@ -335,13 +337,15 @@ pub(crate) fn run_phosphors(args: CommonArgs) -> Result<(), Box<dyn std::error::
     };
 
     let t_run = Instant::now();
-    let (updated, stats) = run_phosphors_batch(
-        &dataset.psms,
+    let stats = run_phosphors_batch_in_place(
+        &mut dataset.psms,
         |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
         &cfg,
     );
     let score_secs = t_run.elapsed().as_secs_f64();
+    drop(store);
 
+    let updated = std::mem::take(&mut dataset.psms);
     let out_dir = write_identifications(&args.out_file, &dataset, &updated)?;
     log::info!(
         target: "summary",
@@ -470,17 +474,19 @@ pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Err
     let t0 = Instant::now();
     let n_threads = configure_threads(args.threads);
     log::debug!(target: "run", "LucXor with {n_threads} thread(s)");
-    let (store, dataset) = load_inputs(&args.input_spectrum, &args.input_id)?;
+    let (store, mut dataset) = load_inputs(&args.input_spectrum, &args.input_id)?;
 
     let t_run = Instant::now();
-    let (updated, stats) = run_lucxor_batch(
-        &dataset.psms,
+    let stats = run_lucxor_batch_in_place(
+        &mut dataset.psms,
         |psm| store.find_spectrum(&psm.spectrum_reference, psm.scan),
         &cfg,
     )
     .map_err(std::io::Error::other)?;
     let score_secs = t_run.elapsed().as_secs_f64();
+    drop(store);
 
+    let updated = std::mem::take(&mut dataset.psms);
     let out_dir = write_identifications(&args.output, &dataset, &updated)?;
     log::info!(
         target: "summary",
@@ -601,8 +607,12 @@ fn run_all_pipeline(
         t_l.elapsed().as_secs_f64()
     );
 
+    drop(store);
     let (merged, m_stats) =
         merge_algorithm_results(&dataset.psms, &ascore_psms, &phosphors_psms, &lucxor_psms);
+    drop(ascore_psms);
+    drop(phosphors_psms);
+    drop(lucxor_psms);
     let out_dir = write_identifications(&args.out_file, &dataset, &merged)?;
     log::info!(
         target: "summary",

@@ -1,15 +1,16 @@
 //! CID (parametric Gaussian) and HCD (non-parametric KDE) scoring models for LucXor.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
 use crate::chemistry::PeptideSequence;
 use crate::lucxor::config::{FragmentMethod, LucXorConfig, SimpleRng, TINY_NUM};
-use crate::lucxor::spectrum::LucXorSpectrum;
-use crate::spectrum::{generate_theoretical_spectrum, IonSeries, TheoSpecConfig};
+use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
+use crate::spectrum::fill_lucxor_training_ions;
 
-const NORMAL_CONSTANT: f64 = 0.3989422804014327; // 1 / sqrt(2 * pi)
+/// `1 / sqrt(2 * pi)` Gaussian normalization constant.
+const NORMAL_CONSTANT: f64 = 0.3989422804014327;
 const CID_ADJUST: f64 = 16.0 / 25.0;
 const HCD_NTICK: usize = 2000;
 
@@ -17,7 +18,8 @@ const HCD_NTICK: usize = 2000;
 pub struct ModelPeak {
     pub norm_intensity: f64,
     pub mass_diff: f64,
-    pub ion_type: u8, // b'b', b'y', or b'n' (unmatched noise)
+    /// `b'b'`, `b'y'`, or `b'n'` (unmatched noise).
+    pub ion_type: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +36,23 @@ pub struct CidChargeModel {
     pub mu_dist_y: f64,
     pub var_dist_b: f64,
     pub var_dist_y: f64,
+    log_norm_b: f64,
+    inv_2var_b: f64,
+    log_norm_y: f64,
+    inv_2var_y: f64,
+    log_norm_u: f64,
+    inv_2var_u: f64,
+    log_norm_dist: f64,
+    inv_2var_dist: f64,
+}
+
+#[inline]
+fn gaussian_precomp(var: f64) -> (f64, f64) {
+    if var <= 0.0 {
+        (f64::NEG_INFINITY, 0.0)
+    } else {
+        (-0.5 * (2.0 * std::f64::consts::PI * var).ln(), 0.5 / var)
+    }
 }
 
 impl CidChargeModel {
@@ -72,6 +91,29 @@ impl CidChargeModel {
             }
         }
 
+        Self::fit_from_arrays(
+            charge_state,
+            num_psm,
+            b_int,
+            b_dist,
+            y_int,
+            y_dist,
+            u_int_all,
+            rng,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fit_from_arrays(
+        charge_state: i32,
+        num_psm: usize,
+        b_int: Vec<f64>,
+        b_dist: Vec<f64>,
+        y_int: Vec<f64>,
+        y_dist: Vec<f64>,
+        u_int_all: Vec<f64>,
+        rng: &mut SimpleRng,
+    ) -> Self {
         let nb = b_int.len();
         let ny = y_int.len();
         let nu = u_int_all.len();
@@ -97,6 +139,11 @@ impl CidChargeModel {
         let var_dist_b = sample_var(&b_dist, mu_dist_b) * CID_ADJUST;
         let var_dist_y = sample_var(&y_dist, mu_dist_y) * CID_ADJUST;
 
+        let (log_norm_b, inv_2var_b) = gaussian_precomp(var_int_b);
+        let (log_norm_y, inv_2var_y) = gaussian_precomp(var_int_y);
+        let (log_norm_u, inv_2var_u) = gaussian_precomp(var_int_u);
+        let (log_norm_dist, inv_2var_dist) = gaussian_precomp(var_dist_b);
+
         Self {
             charge_state,
             num_psm,
@@ -110,31 +157,38 @@ impl CidChargeModel {
             mu_dist_y,
             var_dist_b,
             var_dist_y,
+            log_norm_b,
+            inv_2var_b,
+            log_norm_y,
+            inv_2var_y,
+            log_norm_u,
+            inv_2var_u,
+            log_norm_dist,
+            inv_2var_dist,
         }
     }
 
     #[inline]
     pub fn log_density_int(&self, ion_type: u8, x: f64) -> f64 {
-        let (mu, var) = match ion_type {
-            b'b' => (self.mu_int_b, self.var_int_b),
-            b'y' => (self.mu_int_y, self.var_int_y),
-            b'n' => (self.mu_int_u, self.var_int_u),
+        let (mu, log_norm, inv_2var) = match ion_type {
+            b'b' => (self.mu_int_b, self.log_norm_b, self.inv_2var_b),
+            b'y' => (self.mu_int_y, self.log_norm_y, self.inv_2var_y),
+            b'n' => (self.mu_int_u, self.log_norm_u, self.inv_2var_u),
             _ => return f64::NEG_INFINITY,
         };
-        if var <= 0.0 {
+        if inv_2var == 0.0 {
             return f64::NEG_INFINITY;
         }
         let d = x - mu;
-        -0.5 * (2.0 * std::f64::consts::PI * var).ln() - 0.5 * (d * d) / var
+        log_norm - (d * d) * inv_2var
     }
 
     #[inline]
     pub fn log_density_dist(&self, x: f64) -> f64 {
-        let var = self.var_dist_b;
-        if var <= 0.0 {
+        if self.inv_2var_dist == 0.0 {
             return f64::NEG_INFINITY;
         }
-        -0.5 * (2.0 * std::f64::consts::PI * var).ln() - 0.5 * (x * x) / var
+        self.log_norm_dist - (x * x) * self.inv_2var_dist
     }
 }
 
@@ -143,6 +197,7 @@ pub struct KdeTable {
     pub ticks: Vec<f64>,
     pub density: Vec<f64>,
     pub bw: f64,
+    inv_step: f64,
 }
 
 impl KdeTable {
@@ -179,6 +234,11 @@ impl KdeTable {
         }
 
         let ticks = linspace(min_v, max_v, ntick);
+        let inv_step = if ntick > 1 && max_v > min_v {
+            ((ntick - 1) as f64) / (max_v - min_v)
+        } else {
+            0.0
+        };
         let sigma = if variance.is_finite() {
             variance.max(0.0).sqrt()
         } else {
@@ -193,6 +253,7 @@ impl KdeTable {
                 ticks,
                 density: vec![TINY_NUM; ntick],
                 bw: 0.0,
+                inv_step,
             });
         }
 
@@ -211,24 +272,42 @@ impl KdeTable {
             })
             .collect();
 
-        Some(Self { ticks, density, bw })
+        Some(Self {
+            ticks,
+            density,
+            bw,
+            inv_step,
+        })
     }
 
     #[inline]
     pub fn log_density(&self, x: f64) -> f64 {
-        if self.ticks.is_empty() || !x.is_finite() {
+        let len = self.ticks.len();
+        if len == 0 || !x.is_finite() {
             return f64::NEG_INFINITY;
         }
-        let val = if self.ticks.len() == 1 || x <= self.ticks[0] {
+        let t0 = self.ticks[0];
+        let last = len - 1;
+        let val = if len == 1 || x <= t0 {
             self.density[0]
-        } else if x >= self.ticks[self.ticks.len() - 1] {
-            self.density[self.density.len() - 1]
+        } else if x >= self.ticks[last] {
+            self.density[last]
         } else {
-            let idx = self
-                .ticks
-                .partition_point(|&t| t <= x)
-                .saturating_sub(1)
-                .min(self.ticks.len() - 2);
+            let idx = if self.inv_step > 0.0 {
+                let mut i = (((x - t0) * self.inv_step).floor() as usize).min(last - 1);
+                while i + 1 < last && self.ticks[i + 1] <= x {
+                    i += 1;
+                }
+                while i > 0 && self.ticks[i] > x {
+                    i -= 1;
+                }
+                i
+            } else {
+                self.ticks
+                    .partition_point(|&t| t <= x)
+                    .saturating_sub(1)
+                    .min(last - 1)
+            };
             let a = self.ticks[idx];
             let b = self.ticks[idx + 1];
             if b > a {
@@ -291,6 +370,26 @@ impl HcdChargeModel {
             }
         }
 
+        Self::fit_from_arrays(
+            charge_state,
+            num_psm,
+            b_int,
+            y_int,
+            pos_dist,
+            n_int_all,
+            rng,
+        )
+    }
+
+    fn fit_from_arrays(
+        charge_state: i32,
+        num_psm: usize,
+        b_int: Vec<f64>,
+        y_int: Vec<f64>,
+        pos_dist: Vec<f64>,
+        n_int_all: Vec<f64>,
+        rng: &mut SimpleRng,
+    ) -> Self {
         let n_total = n_int_all.len();
         let limit_n = (b_int.len() + y_int.len() + 50_000).min(n_total);
         let n_int: Vec<f64> = if limit_n < n_total {
@@ -398,29 +497,11 @@ impl LucXorModel {
         let mut rng = SimpleRng::new(config.seed);
 
         if config.disable_split_by_charge {
-            let per_psm_peaks: Vec<Vec<ModelPeak>> = valid_samples
-                .par_iter()
-                .map(|sample| collect_training_peaks(sample, config))
-                .collect();
-            let contributors = per_psm_peaks.iter().filter(|v| !v.is_empty()).count();
-            if contributors < config.min_num_psms_model {
+            let Some(model) = fit_group_model(0, &valid_samples, config, &mut rng) else {
                 return Err(format!(
-                    "Insufficient usable PSMs with training peaks for model training (need at least {}, actual {})",
-                    config.min_num_psms_model, contributors
+                    "Insufficient usable PSMs with training peaks for model training (need at least {})",
+                    config.min_num_psms_model
                 ));
-            }
-            let total_peaks: usize = per_psm_peaks.iter().map(|v| v.len()).sum();
-            let mut all_peaks = Vec::with_capacity(total_peaks);
-            for mut v in per_psm_peaks {
-                all_peaks.append(&mut v);
-            }
-            let model = match config.fragment_method {
-                FragmentMethod::Cid => {
-                    ChargeModel::Cid(CidChargeModel::fit(0, contributors, &all_peaks, &mut rng))
-                }
-                FragmentMethod::Hcd => {
-                    ChargeModel::Hcd(HcdChargeModel::fit(0, contributors, &all_peaks, &mut rng))
-                }
             };
             return Ok(Self {
                 method: config.fragment_method,
@@ -443,36 +524,9 @@ impl LucXorModel {
 
         let mut charge_models = BTreeMap::new();
         for (charge, group) in groups {
-            let per_psm_peaks: Vec<Vec<ModelPeak>> = group
-                .par_iter()
-                .map(|sample| collect_training_peaks(sample, config))
-                .collect();
-
-            let contributors = per_psm_peaks.iter().filter(|v| !v.is_empty()).count();
-            if contributors < config.min_num_psms_model {
-                continue;
+            if let Some(model) = fit_group_model(charge, &group, config, &mut rng) {
+                charge_models.insert(charge, model);
             }
-            let total_peaks: usize = per_psm_peaks.iter().map(|v| v.len()).sum();
-            let mut all_peaks = Vec::with_capacity(total_peaks);
-            for mut v in per_psm_peaks {
-                all_peaks.append(&mut v);
-            }
-
-            let model = match config.fragment_method {
-                FragmentMethod::Cid => ChargeModel::Cid(CidChargeModel::fit(
-                    charge,
-                    contributors,
-                    &all_peaks,
-                    &mut rng,
-                )),
-                FragmentMethod::Hcd => ChargeModel::Hcd(HcdChargeModel::fit(
-                    charge,
-                    contributors,
-                    &all_peaks,
-                    &mut rng,
-                )),
-            };
-            charge_models.insert(charge, model);
         }
 
         if charge_models.is_empty() {
@@ -503,97 +557,204 @@ impl LucXorModel {
     }
 }
 
-/// Match peaks for a single training PSM using OpenMS-compatible `TheoreticalSpectrumGenerator`
-/// (`add_b_ions=true`, `add_y_ions=true`, `add_first_prefix_ion=true`, `add_losses=true`,
-/// `z in 1..charge`, `mz > min_mz`), matching `onsite/lucxor/peptide.py::build_ion_ladders`
-/// and `onsite/lucxor/models.py::_build_charge_model`.
-fn collect_training_peaks(sample: &TrainingSample<'_>, config: &LucXorConfig) -> Vec<ModelPeak> {
+struct PsmTrainingPeaks {
+    b_int: Vec<f64>,
+    b_dist: Vec<f64>,
+    y_int: Vec<f64>,
+    y_dist: Vec<f64>,
+    pos_dist: Vec<f64>,
+    u_int: Vec<f64>,
+    has_any_peak: bool,
+}
+
+fn fit_group_model(
+    charge_state: i32,
+    group: &[&TrainingSample<'_>],
+    config: &LucXorConfig,
+    rng: &mut SimpleRng,
+) -> Option<ChargeModel> {
+    const TRAIN_CHUNK: usize = 512;
+    let is_hcd = config.fragment_method == FragmentMethod::Hcd;
+    let mut b_int = Vec::new();
+    let mut b_dist = Vec::new();
+    let mut y_int = Vec::new();
+    let mut y_dist = Vec::new();
+    let mut pos_dist = Vec::new();
+    let mut u_int_all = Vec::new();
+    let mut contributors = 0usize;
+
+    for chunk in group.chunks(TRAIN_CHUNK) {
+        let batch: Vec<PsmTrainingPeaks> = chunk
+            .par_iter()
+            .map_init(
+                || (Vec::new(), Vec::new(), MatchScratch::new()),
+                |(theo_mz, ion_types, scratch), sample| {
+                    collect_training_peaks(sample, config, is_hcd, theo_mz, ion_types, scratch)
+                },
+            )
+            .collect();
+        for mut p in batch {
+            if p.has_any_peak {
+                contributors += 1;
+            }
+            b_int.append(&mut p.b_int);
+            b_dist.append(&mut p.b_dist);
+            y_int.append(&mut p.y_int);
+            y_dist.append(&mut p.y_dist);
+            pos_dist.append(&mut p.pos_dist);
+            u_int_all.append(&mut p.u_int);
+        }
+    }
+
+    if contributors < config.min_num_psms_model {
+        return None;
+    }
+
+    let model = match config.fragment_method {
+        FragmentMethod::Cid => ChargeModel::Cid(CidChargeModel::fit_from_arrays(
+            charge_state,
+            contributors,
+            b_int,
+            b_dist,
+            y_int,
+            y_dist,
+            u_int_all,
+            rng,
+        )),
+        FragmentMethod::Hcd => ChargeModel::Hcd(HcdChargeModel::fit_from_arrays(
+            charge_state,
+            contributors,
+            b_int,
+            y_int,
+            pos_dist,
+            u_int_all,
+            rng,
+        )),
+    };
+    Some(model)
+}
+
+/// Match peaks for a single training PSM using OpenMS-compatible theoretical b/y+loss ions
+/// (`z in 1..charge`, `mz > min_mz`) with reusable thread-local scratch buffers and zero `String`s.
+fn collect_training_peaks(
+    sample: &TrainingSample<'_>,
+    config: &LucXorConfig,
+    is_hcd: bool,
+    theo_mz: &mut Vec<f64>,
+    ion_types: &mut Vec<u8>,
+    scratch: &mut MatchScratch,
+) -> PsmTrainingPeaks {
+    let empty = PsmTrainingPeaks {
+        b_int: Vec::new(),
+        b_dist: Vec::new(),
+        y_int: Vec::new(),
+        y_dist: Vec::new(),
+        pos_dist: Vec::new(),
+        u_int: Vec::new(),
+        has_any_peak: false,
+    };
     if sample.spectrum.is_empty() || sample.charge < 2 {
-        return Vec::new();
+        return empty;
     }
 
-    let seq_no_term = sample.sequence.without_terminal_mods();
-
-    let theo_cfg = TheoSpecConfig {
-        add_b_ions: true,
-        add_y_ions: true,
-        add_first_prefix_ion: true,
-        add_losses: true,
-        min_charge: 1,
-        max_charge: sample
-            .charge
-            .saturating_sub(1)
-            .clamp(1, config.max_charge_state.max(2)),
-    };
-
-    let Ok(ions) = generate_theoretical_spectrum(&seq_no_term, &theo_cfg) else {
-        return Vec::new();
-    };
-
-    let mut b_map: HashMap<String, f64> = HashMap::new();
-    let mut y_map: HashMap<String, f64> = HashMap::new();
-    let mut b_order: Vec<String> = Vec::new();
-    let mut y_order: Vec<String> = Vec::new();
-    for ion in ions {
-        if ion.mz <= config.min_mz {
-            continue;
-        }
-        match ion.series {
-            IonSeries::B => {
-                if !b_map.contains_key(&ion.name) {
-                    b_order.push(ion.name.clone());
-                }
-                b_map.insert(ion.name, ion.mz);
-            }
-            IonSeries::Y => {
-                if !y_map.contains_key(&ion.name) {
-                    y_order.push(ion.name.clone());
-                }
-                y_map.insert(ion.name, ion.mz);
-            }
-        }
+    let max_charge = sample
+        .charge
+        .saturating_sub(1)
+        .clamp(1, config.max_charge_state.max(2));
+    if fill_lucxor_training_ions(
+        sample.sequence,
+        max_charge,
+        config.min_mz,
+        theo_mz,
+        ion_types,
+    )
+    .is_err()
+    {
+        return empty;
     }
 
-    let mut theo_mz = Vec::with_capacity(y_order.len() + b_order.len());
-    let mut ion_types = Vec::with_capacity(y_order.len() + b_order.len());
-    for k in y_order {
-        theo_mz.push(y_map[&k]);
-        ion_types.push(b'y');
-    }
-    for k in b_order {
-        theo_mz.push(b_map[&k]);
-        ion_types.push(b'b');
-    }
-
-    let matched = sample.spectrum.match_ions(
-        &theo_mz,
-        &ion_types,
+    sample.spectrum.match_ions_with_scratch(
+        theo_mz,
+        ion_types,
         config.fragment_mass_tolerance,
         config.fragment_mass_unit_ppm,
+        scratch,
     );
+    scratch.touched.sort_unstable();
 
-    let mut matched_mz_bits: HashSet<u64> = HashSet::with_capacity(matched.len());
-    let mut out = Vec::with_capacity(sample.spectrum.len());
-    for (orig_idx, ion_type, mass_diff) in matched {
-        matched_mz_bits.insert(sample.spectrum.mz[orig_idx].to_bits());
-        out.push(ModelPeak {
-            norm_intensity: sample.spectrum.norm_intensity[orig_idx],
-            mass_diff,
-            ion_type,
-        });
-    }
+    let n_matched = scratch.touched.len();
+    let n_spec = sample.spectrum.len();
+    let mut b_int = Vec::with_capacity(n_matched / 2 + 1);
+    let mut b_dist = Vec::with_capacity(if is_hcd { 0 } else { n_matched / 2 + 1 });
+    let mut y_int = Vec::with_capacity(n_matched / 2 + 1);
+    let mut y_dist = Vec::with_capacity(if is_hcd { 0 } else { n_matched / 2 + 1 });
+    let mut pos_dist = Vec::with_capacity(if is_hcd { n_matched } else { 0 });
+    let mut has_any_peak = false;
 
-    for i in 0..sample.spectrum.len() {
-        if !matched_mz_bits.contains(&sample.spectrum.mz[i].to_bits()) {
-            out.push(ModelPeak {
-                norm_intensity: sample.spectrum.norm_intensity[i],
-                mass_diff: 0.0,
-                ion_type: b'n',
-            });
+    for &peak_idx in &scratch.touched {
+        has_any_peak = true;
+        let ni = sample.spectrum.norm_intensity[peak_idx];
+        if !ni.is_finite() {
+            continue;
+        }
+        let md = scratch.best_mass_diff[peak_idx];
+        match scratch.best_ion_type[peak_idx] {
+            b'b' => {
+                b_int.push(ni);
+                if md.is_finite() {
+                    if is_hcd {
+                        pos_dist.push(md);
+                    } else {
+                        b_dist.push(md);
+                    }
+                }
+            }
+            b'y' => {
+                y_int.push(ni);
+                if md.is_finite() {
+                    if is_hcd {
+                        pos_dist.push(md);
+                    } else {
+                        y_dist.push(md);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
-    out
+    let mut u_int = Vec::with_capacity(n_spec.saturating_sub(n_matched));
+    let mz_sorted = &sample.spectrum.mz_sorted;
+    let norm_intensity = &sample.spectrum.norm_intensity;
+    let mut i = 0usize;
+    while i < n_spec {
+        let bits = mz_sorted[i].to_bits();
+        let mut any_claimed = scratch.claimed[i];
+        let mut j = i + 1;
+        while j < n_spec && mz_sorted[j].to_bits() == bits {
+            any_claimed |= scratch.claimed[j];
+            j += 1;
+        }
+        if !any_claimed {
+            for &ni in &norm_intensity[i..j] {
+                has_any_peak = true;
+                if ni.is_finite() {
+                    u_int.push(ni);
+                }
+            }
+        }
+        i = j;
+    }
+
+    PsmTrainingPeaks {
+        b_int,
+        b_dist,
+        y_int,
+        y_dist,
+        pos_dist,
+        u_int,
+        has_any_peak,
+    }
 }
 
 pub fn mean(xs: &[f64]) -> f64 {

@@ -146,6 +146,43 @@ pub fn binomial_coeff_u64(n: usize, k: usize) -> u64 {
     acc as u64
 }
 
+/// Stream every `k`-combination of `items` in lexicographic order (matching `itertools.combinations`)
+/// using O(k) memory and zero heap allocations per combination.
+pub fn for_each_combination<F>(items: &[usize], k: usize, mut visit: F)
+where
+    F: FnMut(&[usize]),
+{
+    let n = items.len();
+    if k == 0 {
+        visit(&[]);
+        return;
+    }
+    if k > n {
+        return;
+    }
+    let mut indices: Vec<usize> = (0..k).collect();
+    let mut combo: Vec<usize> = indices.iter().map(|&i| items[i]).collect();
+    loop {
+        visit(&combo);
+        let mut pos = k;
+        while pos > 0 {
+            pos -= 1;
+            if indices[pos] != pos + n - k {
+                break;
+            }
+            if pos == 0 {
+                return;
+            }
+        }
+        indices[pos] += 1;
+        combo[pos] = items[indices[pos]];
+        for j in (pos + 1)..k {
+            indices[j] = indices[j - 1] + 1;
+            combo[j] = items[indices[j]];
+        }
+    }
+}
+
 /// Generate all `k`-combinations of `items` in lexicographic order (matching `itertools.combinations`),
 /// returning `None` if the number of combinations exceeds `max_permutations` (when `max_permutations > 0`).
 pub fn combinations_bounded(

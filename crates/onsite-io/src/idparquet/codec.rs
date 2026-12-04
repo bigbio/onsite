@@ -1,5 +1,6 @@
 //! Arrow column reading and construction helpers for `idParquet`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -114,32 +115,37 @@ pub(crate) fn bool_at_any(col: Option<&ArrayRef>, row: usize, default: bool) -> 
         .unwrap_or(default)
 }
 
-fn list_value_at(arr: &ArrayRef, row: usize) -> Option<ArrayRef> {
+fn list_struct_range(arr: &ArrayRef, row: usize) -> Option<(&StructArray, usize, usize)> {
     if arr.is_null(row) {
         return None;
     }
     if let Some(la) = arr.as_any().downcast_ref::<ListArray>() {
-        return Some(la.value(row));
+        let offsets = la.value_offsets();
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        let st = la.values().as_any().downcast_ref::<StructArray>()?;
+        return Some((st, start, end));
     }
     if let Some(la) = arr.as_any().downcast_ref::<LargeListArray>() {
-        return Some(la.value(row));
+        let offsets = la.value_offsets();
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        let st = la.values().as_any().downcast_ref::<StructArray>()?;
+        return Some((st, start, end));
     }
     None
 }
 
 pub(crate) fn extract_metavalues(list: &ArrayRef, row: usize) -> Vec<MetaValue> {
-    let Some(val) = list_value_at(list, row) else {
-        return Vec::new();
-    };
-    let Some(st) = val.as_any().downcast_ref::<StructArray>() else {
+    let Some((st, start, end)) = list_struct_range(list, row) else {
         return Vec::new();
     };
     let names = st.column_by_name("name");
     let values = st.column_by_name("value");
     let types = st.column_by_name("value_type");
 
-    let mut out = Vec::with_capacity(st.len());
-    for i in 0..st.len() {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
         if st.is_null(i) {
             continue;
         }
@@ -153,10 +159,7 @@ pub(crate) fn extract_metavalues(list: &ArrayRef, row: usize) -> Vec<MetaValue> 
 }
 
 pub(crate) fn extract_additional_scores(list: &ArrayRef, row: usize) -> Vec<AdditionalScore> {
-    let Some(val) = list_value_at(list, row) else {
-        return Vec::new();
-    };
-    let Some(st) = val.as_any().downcast_ref::<StructArray>() else {
+    let Some((st, start, end)) = list_struct_range(list, row) else {
         return Vec::new();
     };
     let names = st.column_by_name("score_name");
@@ -165,8 +168,8 @@ pub(crate) fn extract_additional_scores(list: &ArrayRef, row: usize) -> Vec<Addi
         .column_by_name("higher_better")
         .and_then(|c| c.as_any().downcast_ref::<BooleanArray>());
 
-    let mut out = Vec::with_capacity(st.len());
-    for i in 0..st.len() {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
         if st.is_null(i) {
             continue;
         }
@@ -181,19 +184,16 @@ pub(crate) fn extract_additional_scores(list: &ArrayRef, row: usize) -> Vec<Addi
 }
 
 fn extract_mod_positions(pos_lists: Option<&ArrayRef>, row: usize) -> Vec<ModPosition> {
-    let mut positions = Vec::new();
     let Some(pl) = pos_lists else {
-        return positions;
+        return Vec::new();
     };
-    let Some(pv) = list_value_at(pl, row) else {
-        return positions;
-    };
-    let Some(pst) = pv.as_any().downcast_ref::<StructArray>() else {
-        return positions;
+    let Some((pst, start, end)) = list_struct_range(pl, row) else {
+        return Vec::new();
     };
     let pcol = pst.column_by_name("position");
     let scol = pst.column_by_name("scores");
-    for j in 0..pst.len() {
+    let mut positions = Vec::with_capacity(end.saturating_sub(start));
+    for j in start..end {
         if pst.is_null(j) {
             continue;
         }
@@ -206,18 +206,15 @@ fn extract_mod_positions(pos_lists: Option<&ArrayRef>, row: usize) -> Vec<ModPos
 }
 
 pub(crate) fn extract_modifications(list: &ArrayRef, row: usize) -> Vec<ModificationEntry> {
-    let Some(val) = list_value_at(list, row) else {
-        return Vec::new();
-    };
-    let Some(st) = val.as_any().downcast_ref::<StructArray>() else {
+    let Some((st, start, end)) = list_struct_range(list, row) else {
         return Vec::new();
     };
     let names = st.column_by_name("name");
     let accs = st.column_by_name("accession");
     let pos_lists = st.column_by_name("positions");
 
-    let mut out = Vec::with_capacity(st.len());
-    for i in 0..st.len() {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
         if st.is_null(i) {
             continue;
         }
@@ -231,10 +228,7 @@ pub(crate) fn extract_modifications(list: &ArrayRef, row: usize) -> Vec<Modifica
 }
 
 pub(crate) fn extract_protein_accessions(list: &ArrayRef, row: usize) -> Vec<ProteinEvidence> {
-    let Some(val) = list_value_at(list, row) else {
-        return Vec::new();
-    };
-    let Some(st) = val.as_any().downcast_ref::<StructArray>() else {
+    let Some((st, start, end)) = list_struct_range(list, row) else {
         return Vec::new();
     };
     let accs = st.column_by_name("accession");
@@ -243,8 +237,8 @@ pub(crate) fn extract_protein_accessions(list: &ArrayRef, row: usize) -> Vec<Pro
     let starts = st.column_by_name("start");
     let ends = st.column_by_name("end");
 
-    let mut out = Vec::with_capacity(st.len());
-    for i in 0..st.len() {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
         if st.is_null(i) {
             continue;
         }
@@ -441,20 +435,8 @@ fn build_metavalues_from_slices(
     let (is_large, elem_field, struct_fields) =
         unwrap_list_struct(target_field.name(), target_field.data_type())?;
 
-    let mut lengths = Vec::with_capacity(slices.len());
-    let total: usize = slices.iter().map(|s| s.len()).sum();
-    let mut names = Vec::with_capacity(total);
-    let mut values = Vec::with_capacity(total);
-    let mut types = Vec::with_capacity(total);
-
-    for slice in slices {
-        lengths.push(slice.len());
-        for mv in *slice {
-            names.push(Some(mv.name.as_str()));
-            values.push(Some(mv.value.as_str()));
-            types.push(Some(mv.value_type.as_str()));
-        }
-    }
+    let lengths: Vec<usize> = slices.iter().map(|s| s.len()).collect();
+    let total: usize = lengths.iter().sum();
 
     let has_ext = struct_fields
         .iter()
@@ -471,11 +453,30 @@ fn build_metavalues_from_slices(
     let mut children: Vec<ArrayRef> = Vec::with_capacity(struct_fields.len());
     for f in struct_fields.iter() {
         let child = match f.name().as_str() {
-            "name" => cast_if_needed(Arc::new(StringArray::from(names.clone())), f.data_type())?,
-            "value" => cast_if_needed(Arc::new(StringArray::from(values.clone())), f.data_type())?,
-            "value_type" => {
-                cast_if_needed(Arc::new(StringArray::from(types.clone())), f.data_type())?
-            }
+            "name" => cast_if_needed(
+                Arc::new(StringArray::from_iter_values(
+                    slices
+                        .iter()
+                        .flat_map(|s| s.iter().map(|mv| mv.name.as_str())),
+                )),
+                f.data_type(),
+            )?,
+            "value" => cast_if_needed(
+                Arc::new(StringArray::from_iter_values(
+                    slices
+                        .iter()
+                        .flat_map(|s| s.iter().map(|mv| mv.value.as_str())),
+                )),
+                f.data_type(),
+            )?,
+            "value_type" => cast_if_needed(
+                Arc::new(StringArray::from_iter_values(
+                    slices
+                        .iter()
+                        .flat_map(|s| s.iter().map(|mv| mv.value_type.as_str())),
+                )),
+                f.data_type(),
+            )?,
             _ => take_extension_field(
                 target_field.name(),
                 f,
@@ -491,15 +492,35 @@ fn build_metavalues_from_slices(
     wrap_list_array(is_large, elem_field, &lengths, Arc::new(struct_arr))
 }
 
-pub(crate) fn build_metavalues_array(
+pub(crate) fn build_metavalues_array_with_rank(
     target_field: &Field,
     ordered: &[&PsmRecord],
     source_col: Option<&ArrayRef>,
 ) -> Result<ArrayRef, IdParquetError> {
-    let slices: Vec<&[MetaValue]> = ordered
+    let owned: Vec<Cow<'_, [MetaValue]>> = ordered
         .iter()
-        .map(|p| p.psm_metavalues.as_slice())
+        .map(|p| {
+            if let Some(r) = p.search_rank {
+                if r > 0
+                    && !p
+                        .psm_metavalues
+                        .iter()
+                        .any(|m| m.name == "onsite:search_rank")
+                {
+                    let mut v = Vec::with_capacity(p.psm_metavalues.len() + 1);
+                    v.extend_from_slice(&p.psm_metavalues);
+                    v.push(MetaValue {
+                        name: "onsite:search_rank".to_string(),
+                        value: r.to_string(),
+                        value_type: "int".to_string(),
+                    });
+                    return Cow::Owned(v);
+                }
+            }
+            Cow::Borrowed(p.psm_metavalues.as_slice())
+        })
         .collect();
+    let slices: Vec<&[MetaValue]> = owned.iter().map(|c| c.as_ref()).collect();
     build_metavalues_from_slices(target_field, &slices, source_col)
 }
 
@@ -602,23 +623,29 @@ fn match_modification_source_indices(
 
 fn build_positions_array(
     field: &Field,
+    mods_per_row: &[Vec<ModificationEntry>],
     pos_lengths: &[usize],
-    pos_strs: &[Option<&str>],
-    pos_scores: &[Option<f64>],
+    total_pos: usize,
     src_pos_st: Option<&StructArray>,
     pos_take_idx: Option<&UInt32Array>,
 ) -> Result<ArrayRef, IdParquetError> {
     let (pos_large, pos_ef, pos_sf) = unwrap_list_struct("positions", field.data_type())?;
-    let total_pos = pos_strs.len();
     let mut pos_children: Vec<ArrayRef> = Vec::with_capacity(pos_sf.len());
     for pf in pos_sf.iter() {
         let pc = match pf.name().as_str() {
             "position" => cast_if_needed(
-                Arc::new(StringArray::from(pos_strs.to_vec())),
+                Arc::new(StringArray::from_iter_values(mods_per_row.iter().flat_map(
+                    |ms| {
+                        ms.iter()
+                            .flat_map(|m| m.positions.iter().map(|p| p.position.as_str()))
+                    },
+                ))),
                 pf.data_type(),
             )?,
             "scores" => cast_if_needed(
-                Arc::new(Float64Array::from(pos_scores.to_vec())),
+                Arc::new(Float64Array::from_iter(mods_per_row.iter().flat_map(
+                    |ms| ms.iter().flat_map(|m| m.positions.iter().map(|p| p.scores)),
+                ))),
                 pf.data_type(),
             )?,
             _ => take_extension_field("positions", pf, src_pos_st, pos_take_idx, total_pos)?,
@@ -639,22 +666,14 @@ pub(crate) fn build_modifications_array(
 
     let mut outer_lengths = Vec::with_capacity(mods_per_row.len());
     let total_mods: usize = mods_per_row.iter().map(|v| v.len()).sum();
-    let mut mod_names = Vec::with_capacity(total_mods);
-    let mut mod_accs = Vec::with_capacity(total_mods);
     let mut pos_lengths = Vec::with_capacity(total_mods);
-    let mut pos_strs = Vec::with_capacity(total_mods);
-    let mut pos_scores = Vec::with_capacity(total_mods);
+    let mut total_pos = 0usize;
 
     for mods in mods_per_row {
         outer_lengths.push(mods.len());
         for m in mods {
-            mod_names.push(Some(m.name.as_str()));
-            mod_accs.push(Some(m.accession.as_str()));
             pos_lengths.push(m.positions.len());
-            for pos in &m.positions {
-                pos_strs.push(Some(pos.position.as_str()));
-                pos_scores.push(pos.scores);
-            }
+            total_pos += m.positions.len();
         }
     }
 
@@ -687,17 +706,26 @@ pub(crate) fn build_modifications_array(
     for f in mod_sf.iter() {
         let child = match f.name().as_str() {
             "name" => cast_if_needed(
-                Arc::new(StringArray::from(mod_names.clone())),
+                Arc::new(StringArray::from_iter_values(
+                    mods_per_row
+                        .iter()
+                        .flat_map(|ms| ms.iter().map(|m| m.name.as_str())),
+                )),
                 f.data_type(),
             )?,
-            "accession" => {
-                cast_if_needed(Arc::new(StringArray::from(mod_accs.clone())), f.data_type())?
-            }
+            "accession" => cast_if_needed(
+                Arc::new(StringArray::from_iter_values(
+                    mods_per_row
+                        .iter()
+                        .flat_map(|ms| ms.iter().map(|m| m.accession.as_str())),
+                )),
+                f.data_type(),
+            )?,
             "positions" => build_positions_array(
                 f,
+                mods_per_row,
                 &pos_lengths,
-                &pos_strs,
-                &pos_scores,
+                total_pos,
                 src_pos_flat.as_ref().map(|(_, st)| *st),
                 take_indices.as_ref().map(|(_, pi)| pi),
             )?,
