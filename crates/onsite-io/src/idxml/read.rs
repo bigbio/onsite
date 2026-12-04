@@ -165,10 +165,13 @@ impl ReadState {
     fn finish_peptide_id(&mut self, pid: PendingPeptideId) {
         let scan = extract_scan_strict(&pid.spectrum_reference);
         for (hit_idx, hit) in pid.hits.into_iter().enumerate() {
-            let peptidoform = openms_to_unimod_notation(&hit.openms_sequence);
-            let parsed_seq = PeptideSequence::parse(&peptidoform)
-                .or_else(|_| PeptideSequence::from_openms(&hit.openms_sequence))
+            let parsed_seq = PeptideSequence::from_openms(&hit.openms_sequence)
+                .or_else(|_| PeptideSequence::parse(&hit.openms_sequence))
                 .ok();
+            let peptidoform = parsed_seq
+                .as_ref()
+                .map(|s| s.to_proforma_unimod())
+                .unwrap_or_else(|| openms_to_unimod_notation(&hit.openms_sequence));
             let sequence = parsed_seq
                 .as_ref()
                 .map(|s| s.unmodified_string())

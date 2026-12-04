@@ -43,6 +43,21 @@ def test_chemistry_and_theoretical_spectrum():
     assert a_delta["scored"] is True
     assert a_delta["localized_peptidoform"] == "ASPEPTIDES[UNIMOD:21]K"
 
+    # ProForma 2.0 PSI-MOD, chemical formula, and global fixed modifications
+    a_psimod = onsite_rs.score_ascore(
+        "AS[MOD:00046]PEPTIDESK",
+        2,
+        [m for m, _, _ in ions_ref],
+        [1000.0] * len(ions_ref),
+    )
+    assert a_psimod["scored"] is True
+    assert a_psimod["localized_peptidoform"] == "ASPEPTIDES[UNIMOD:21]K"
+
+    ions_global = onsite_rs.theoretical_spectrum("<[UNIMOD:4]@C>PEPCK", max_charge=1, add_losses=False)
+    ions_inline = onsite_rs.theoretical_spectrum("PEPC[UNIMOD:4]K", max_charge=1, add_losses=False)
+    assert len(ions_global) == len(ions_inline)
+    assert all(abs(a[0] - b[0]) < 1e-9 for a, b in zip(ions_global, ions_inline))
+
 
 def test_in_memory_ascore_and_phosphors():
     true_pf = "ASPEPTIDES[UNIMOD:21]K"

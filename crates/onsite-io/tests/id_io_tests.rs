@@ -310,3 +310,58 @@ fn test_mzid_roundtrip_including_phosphodecoy_and_zero_score() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_proforma_v2_io_interop_unlocalized_global_formula_and_custom_delta() {
+    let dir = temp_dir("proforma_v2_io");
+    let mut ds = sample_dataset();
+    ds.psms[0].peptidoform = "[UNIMOD:21]?ESKSSPR".to_string();
+    ds.psms[0].sequence = "ESKSSPR".to_string();
+    ds.psms[0].modifications = Vec::new();
+    ds.psms[1].peptidoform = "<[UNIMOD:4]@C>AS[UNIMOD:21]CPTK".to_string();
+    ds.psms[1].sequence = "ASCPTK".to_string();
+    ds.psms[1].modifications = Vec::new();
+    ds.psms[2].peptidoform = "[Formula:C2H2O]-ESKS[MOD:00046]Y[+15.123456]K".to_string();
+    ds.psms[2].sequence = "ESKSYK".to_string();
+    ds.psms[2].modifications = Vec::new();
+
+    // 1. idParquet preserves unlocalized Unknown.0, expands global fixed mod on C.3, and emits Formula + custom mass delta.
+    let pq_dir = dir.join("pf2.idparquet");
+    write_identifications(&pq_dir, &ds, &ds.psms).unwrap();
+    let pq_back = read_identifications(&pq_dir).unwrap();
+    assert!(pq_back.psms[0].modifications.iter().any(
+        |m| m.accession == "UNIMOD:21" && m.positions.iter().any(|p| p.position == "Unknown.0")
+    ));
+    assert!(pq_back.psms[1]
+        .modifications
+        .iter()
+        .any(|m| m.accession == "UNIMOD:4" && m.positions.iter().any(|p| p.position == "C.3")));
+    assert!(pq_back.psms[2]
+        .modifications
+        .iter()
+        .any(|m| m.accession == "+15.123456" && m.positions.iter().any(|p| p.position == "Y.5")));
+
+    // 2. mzIdentML writes unlocalized UNIMOD:21, global UNIMOD:4 on C, and exact mass deltas for Formula:C2H2O and +15.123456.
+    let mzid_path = dir.join("pf2.mzid");
+    write_identifications(&mzid_path, &ds, &ds.psms).unwrap();
+    let mzid_xml = fs::read_to_string(&mzid_path).unwrap();
+    assert!(mzid_xml.contains("monoisotopicMassDelta=\"42.010565\""));
+    assert!(mzid_xml.contains("monoisotopicMassDelta=\"15.123456\""));
+    assert!(mzid_xml.contains("UNIMOD:4"));
+    let mzid_back = read_identifications(&mzid_path).unwrap();
+    assert!(mzid_back.psms[0].modifications.iter().any(
+        |m| m.accession == "UNIMOD:21" && m.positions.iter().any(|p| p.position == "Unknown.0")
+    ));
+    assert_eq!(mzid_back.psms[1].peptidoform, "AS[UNIMOD:21]C[UNIMOD:4]PTK");
+
+    // 3. idXML expands <[UNIMOD:4]@C> inline to OpenMS notation so it round-trips as AS[UNIMOD:21]C[UNIMOD:4]PTK.
+    let idxml_path = dir.join("pf2.idXML");
+    write_identifications(&idxml_path, &ds, &ds.psms).unwrap();
+    let idxml_back = read_identifications(&idxml_path).unwrap();
+    assert_eq!(
+        idxml_back.psms[1].peptidoform,
+        "AS[UNIMOD:21]C[UNIMOD:4]PTK"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

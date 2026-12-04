@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 
-use crate::chemistry::{PeptideSequence, PHOSPHO_MASS};
+use crate::chemistry::{Modification, PeptideSequence, PHOSPHO_MASS};
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
 use crate::spectrum::{generate_theoretical_spectrum, Peak, Spectrum, TheoSpecConfig};
 use crate::stats::{binomial_p_ge, combinations_bounded};
@@ -576,12 +576,13 @@ pub fn site_deltas_from_isomers(isomers: &[IsomerScore]) -> BTreeMap<usize, f64>
 /// (matches `phosphors/cli.py::_has_localizable_phospho`).
 pub fn has_localizable_phospho(seq: &PeptideSequence) -> bool {
     for (i, &aa) in seq.residues.iter().enumerate() {
-        if matches!(aa.to_ascii_uppercase(), b'S' | b'T' | b'Y' | b'A') {
-            if let Some(ref m) = seq.residue_mods[i] {
-                if m == "Phospho" || m == "PhosphoDecoy" {
-                    return true;
-                }
-            }
+        if matches!(aa.to_ascii_uppercase(), b'S' | b'T' | b'Y' | b'A')
+            && seq
+                .residue_mods
+                .get(i)
+                .is_some_and(|v| v.iter().any(|m| m.is_target_phospho(true)))
+        {
+            return true;
         }
     }
     false
@@ -609,38 +610,26 @@ pub fn compute_phosphors(
         return None;
     }
 
+    let base_no_phospho = seq
+        .without_terminal_mods()
+        .without_target_phospho(config.add_decoys);
+
     let potential_sites: Vec<usize> = seq
         .residues
         .iter()
         .enumerate()
         .filter_map(|(i, &aa)| {
+            if base_no_phospho.has_non_info_mod_at(i) {
+                return None;
+            }
             let u = aa.to_ascii_uppercase();
             let ok = matches!(u, b'S' | b'T' | b'Y') || (config.add_decoys && u == b'A');
-            if ok {
-                Some(i)
-            } else {
-                None
-            }
+            ok.then_some(i)
         })
         .collect();
 
     if potential_sites.len() < num_mods {
         return None;
-    }
-
-    let mut base_no_phospho = PeptideSequence {
-        residues: seq.residues.clone(),
-        nterm_mod: None,
-        cterm_mod: None,
-        residue_mods: vec![None; seq.len()],
-    };
-    for (i, m_opt) in seq.residue_mods.iter().enumerate() {
-        if let Some(ref m) = m_opt {
-            let is_target_phospho = m == "Phospho" || (config.add_decoys && m == "PhosphoDecoy");
-            if !is_target_phospho {
-                base_no_phospho.residue_mods[i] = Some(m.clone());
-            }
-        }
     }
 
     if potential_sites.len() == num_mods {
@@ -717,11 +706,14 @@ pub fn compute_phosphors(
         let mut cand = base_no_phospho.clone();
         for &idx in &sites {
             let aa = cand.residues[idx].to_ascii_uppercase();
-            cand.residue_mods[idx] = Some(if aa == b'A' && config.add_decoys {
-                "PhosphoDecoy".to_string()
-            } else {
-                "Phospho".to_string()
-            });
+            cand.add_residue_mod(
+                idx,
+                if aa == b'A' && config.add_decoys {
+                    Modification::phospho_decoy()
+                } else {
+                    Modification::phospho()
+                },
+            );
         }
         profile_seqs.push((cand, sites));
     }
@@ -785,16 +777,18 @@ pub fn compute_phosphors(
 }
 
 fn restore_terminal_mods(orig: &PeptideSequence, target: &mut PeptideSequence) {
-    if let Some(ref nt) = orig.nterm_mod {
-        if nt != "Phospho" && nt != "PhosphoDecoy" {
-            target.nterm_mod = Some(nt.clone());
-        }
-    }
-    if let Some(ref ct) = orig.cterm_mod {
-        if ct != "Phospho" && ct != "PhosphoDecoy" {
-            target.cterm_mod = Some(ct.clone());
-        }
-    }
+    target.nterm_mods = orig
+        .nterm_mods
+        .iter()
+        .filter(|m| !m.is_target_phospho(true))
+        .cloned()
+        .collect();
+    target.cterm_mods = orig
+        .cterm_mods
+        .iter()
+        .filter(|m| !m.is_target_phospho(true))
+        .cloned()
+        .collect();
 }
 
 fn build_unambiguous_phosphors_result(
@@ -807,11 +801,14 @@ fn build_unambiguous_phosphors_result(
     for &idx in &potential_sites {
         probs.insert(idx, 100.0);
         let aa = iso.residues[idx].to_ascii_uppercase();
-        iso.residue_mods[idx] = Some(if aa == b'A' && add_decoys {
-            "PhosphoDecoy".to_string()
-        } else {
-            "Phospho".to_string()
-        });
+        iso.add_residue_mod(
+            idx,
+            if aa == b'A' && add_decoys {
+                Modification::phospho_decoy()
+            } else {
+                Modification::phospho()
+            },
+        );
     }
     let openms_str = iso.to_openms_string();
     let isomer = IsomerScore {

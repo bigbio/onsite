@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use onsite_core::chemistry::{ModDb, PeptideSequence};
+use onsite_core::chemistry::{ModDb, Modification, PeptideSequence};
 use onsite_core::psm::{ProteinRecord, PsmRecord};
 
 use crate::idxml::{
@@ -252,12 +252,18 @@ fn collect_db_seqs(
 
 fn register_search_mod(
     db: &ModDb,
-    mod_name: &str,
+    modification: &Modification,
     residue: Option<char>,
     term_kind: u8,
     search_mods: &mut BTreeSet<SearchModKey>,
 ) {
-    if let Some(entry) = db.lookup(mod_name, residue) {
+    if modification.is_info_only() || modification.is_phospho_decoy() {
+        return;
+    }
+    let key = modification
+        .unimod_accession()
+        .unwrap_or_else(|| modification.canonical_name());
+    if let Some(entry) = db.lookup(key, residue) {
         if let Some(u) = entry.unimod_num {
             if u != 99913 && !entry.short_name.contains("PhosphoDecoy") {
                 search_mods.insert((
@@ -281,43 +287,47 @@ fn collect_peptides(psms: &[PsmRecord], db: &ModDb) -> CollectedPeptides {
         if !pf_to_pepid.contains_key(&psm.peptidoform) {
             let pep_id = format!("PEP_{}", pep_entries.len());
             let parsed = PeptideSequence::parse(&psm.peptidoform).ok();
+            let has_proforma_unloc = parsed
+                .as_ref()
+                .is_some_and(|s| !s.unlocalized_mods.is_empty());
             if let Some(ref seq) = parsed {
-                if let Some(ref m) = seq.nterm_mod {
+                for m in seq.nterm_mods.iter().chain(seq.global_nterm_mods()) {
                     register_search_mod(db, m, None, 1, &mut search_mods);
                 }
-                if let Some(ref m) = seq.cterm_mod {
+                for m in seq.cterm_mods.iter().chain(seq.global_cterm_mods()) {
                     register_search_mod(db, m, None, 2, &mut search_mods);
                 }
-                for (i, mopt) in seq.residue_mods.iter().enumerate() {
-                    if let Some(ref m) = mopt {
-                        register_search_mod(
-                            db,
-                            m,
-                            Some(seq.residues[i] as char),
-                            0,
-                            &mut search_mods,
-                        );
+                for (i, mods) in seq.residue_mods.iter().enumerate() {
+                    let aa = seq.residues[i];
+                    for m in mods.iter().chain(seq.global_mods_for_residue(aa)) {
+                        register_search_mod(db, m, Some(aa as char), 0, &mut search_mods);
                     }
                 }
+                for m in &seq.unlocalized_mods {
+                    register_search_mod(db, m, None, 0, &mut search_mods);
+                }
             }
-            let unlocalized: Vec<String> = psm
-                .modifications
-                .iter()
-                .flat_map(|m| {
-                    let label =
-                        if !m.accession.is_empty() && db.lookup(&m.accession, None).is_some() {
-                            m.accession.clone()
-                        } else if !m.name.is_empty() {
-                            m.name.clone()
-                        } else {
-                            m.accession.clone()
-                        };
-                    m.positions
-                        .iter()
-                        .filter(|pos| pos.position.eq_ignore_ascii_case("Unknown.0"))
-                        .map(move |_| label.clone())
-                })
-                .collect();
+            let unlocalized: Vec<String> = if has_proforma_unloc {
+                Vec::new()
+            } else {
+                psm.modifications
+                    .iter()
+                    .flat_map(|m| {
+                        let label =
+                            if !m.accession.is_empty() && db.lookup(&m.accession, None).is_some() {
+                                m.accession.clone()
+                            } else if !m.name.is_empty() {
+                                m.name.clone()
+                            } else {
+                                m.accession.clone()
+                            };
+                        m.positions
+                            .iter()
+                            .filter(|pos| pos.position.eq_ignore_ascii_case("Unknown.0"))
+                            .map(move |_| label.clone())
+                    })
+                    .collect()
+            };
             pf_to_pepid.insert(psm.peptidoform.clone(), pep_id.clone());
             pep_entries.push((pep_id, psm.sequence.clone(), parsed, unlocalized));
         }
@@ -459,16 +469,20 @@ fn write_sequence_collection<W: Write>(
             clean_xml_escape(&unmod)
         )?;
         if let Some(seq) = parsed_opt {
-            if let Some(ref m) = seq.nterm_mod {
-                write_mzid_mod(w, db, Some(0), None, m)?;
+            for m in seq.nterm_mods.iter().chain(seq.global_nterm_mods()) {
+                write_mzid_typed_mod(w, db, Some(0), None, m)?;
             }
-            for (idx, mopt) in seq.residue_mods.iter().enumerate() {
-                if let Some(ref m) = mopt {
-                    write_mzid_mod(w, db, Some(idx + 1), Some(seq.residues[idx] as char), m)?;
+            for (idx, mods) in seq.residue_mods.iter().enumerate() {
+                let aa = seq.residues[idx];
+                for m in mods.iter().chain(seq.global_mods_for_residue(aa)) {
+                    write_mzid_typed_mod(w, db, Some(idx + 1), Some(aa as char), m)?;
                 }
             }
-            if let Some(ref m) = seq.cterm_mod {
-                write_mzid_mod(w, db, Some(seq.residues.len() + 1), None, m)?;
+            for m in seq.cterm_mods.iter().chain(seq.global_cterm_mods()) {
+                write_mzid_typed_mod(w, db, Some(seq.residues.len() + 1), None, m)?;
+            }
+            for m in &seq.unlocalized_mods {
+                write_mzid_typed_mod(w, db, None, None, m)?;
             }
         }
         for m in unlocalized {
@@ -873,6 +887,65 @@ fn write_sii_item<W: Write>(
         written_names.insert(mv.name.as_str());
     }
     writeln!(w, "\t\t\t\t</SpectrumIdentificationItem>")?;
+    Ok(())
+}
+
+fn write_mzid_typed_mod<W: Write>(
+    w: &mut W,
+    db: &ModDb,
+    location: Option<usize>,
+    residue: Option<char>,
+    modification: &Modification,
+) -> Result<(), std::io::Error> {
+    if modification.is_info_only() {
+        return Ok(());
+    }
+    let is_decoy_mod = modification.is_phospho_decoy();
+    let entry = modification
+        .unimod_accession()
+        .or_else(|| Some(modification.canonical_name()))
+        .and_then(|key| db.lookup(key, residue));
+    let delta = sanitize_xml_float(
+        modification
+            .mono_mass_for(residue)
+            .or_else(|| entry.map(|e| e.diff_mono))
+            .unwrap_or(0.0),
+    );
+
+    write!(w, "\t\t<Modification")?;
+    if let Some(loc) = location {
+        write!(w, " location=\"{loc}\"")?;
+    }
+    if let Some(aa) = residue {
+        write!(w, " residues=\"{}\"", aa)?;
+    }
+    writeln!(w, " monoisotopicMassDelta=\"{:.6}\">", delta)?;
+
+    if !is_decoy_mod {
+        if let Some(e) = entry {
+            if let Some(u) = e.unimod_num {
+                writeln!(
+                    w,
+                    "\t\t\t<cvParam accession=\"UNIMOD:{}\" name=\"{}\" cvRef=\"UNIMOD\"/>",
+                    u,
+                    clean_xml_escape(&e.short_name)
+                )?;
+                writeln!(w, "\t\t</Modification>")?;
+                return Ok(());
+            }
+        }
+    }
+    let label = if is_decoy_mod {
+        "PhosphoDecoy".to_string()
+    } else {
+        modification.to_proforma_tag()
+    };
+    writeln!(
+        w,
+        "\t\t\t<cvParam accession=\"MS:1001460\" cvRef=\"PSI-MS\" name=\"unknown modification\" value=\"{}\"/>",
+        clean_xml_escape(&label)
+    )?;
+    writeln!(w, "\t\t</Modification>")?;
     Ok(())
 }
 

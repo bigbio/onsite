@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
-use crate::chemistry::PeptideSequence;
+use crate::chemistry::{Modification, PeptideSequence};
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
 use crate::spectrum::{generate_theoretical_spectrum, Peak, Spectrum, TheoSpecConfig};
 use crate::stats::{binomial_p_ge, combinations_bounded};
@@ -149,14 +149,12 @@ impl AScore {
             let mut ordered = Vec::with_capacity(sites.len());
             for &s in &sites {
                 let aa = localized_seq.residues[s];
-                let mod_name = if is_phospho_site(aa) {
-                    "Phospho"
+                let mod_item = if is_phospho_site(aa) {
+                    Modification::phospho()
                 } else {
-                    "PhosphoDecoy"
+                    Modification::phospho_decoy()
                 };
-                if s < localized_seq.residue_mods.len() {
-                    localized_seq.residue_mods[s] = Some(mod_name.to_string());
-                }
+                localized_seq.add_residue_mod(s, mod_item);
                 site_scores.insert(s, self.config.unambiguous_score);
                 ordered.push(self.config.unambiguous_score);
             }
@@ -197,9 +195,9 @@ impl AScore {
             for &pos in perm {
                 let aa = cand.residues[pos];
                 if is_phospho_site(aa) {
-                    cand.residue_mods[pos] = Some("Phospho".to_string());
+                    cand.add_residue_mod(pos, Modification::phospho());
                 } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
-                    cand.residue_mods[pos] = Some("PhosphoDecoy".to_string());
+                    cand.add_residue_mod(pos, Modification::phospho_decoy());
                 }
             }
             let ions = match generate_theoretical_spectrum(&cand, &theo_cfg) {
@@ -323,7 +321,7 @@ impl AScore {
     fn get_sites(&self, seq: &PeptideSequence) -> Vec<usize> {
         let mut sites = Vec::new();
         for (i, &aa) in seq.residues.iter().enumerate() {
-            if seq.residue_mods.get(i).and_then(|m| m.as_ref()).is_some() {
+            if seq.has_non_info_mod_at(i) {
                 continue;
             }
             if is_phospho_site(aa) || (self.config.add_decoys && is_phospho_decoy_site(aa)) {
@@ -417,38 +415,62 @@ impl AScore {
 
     fn generate_proforma(&self, seq: &PeptideSequence, ascores: &BTreeMap<usize, f64>) -> String {
         let mut result = String::with_capacity(seq.len() * 3 + 16);
-        if let Some(ref nt) = seq.nterm_mod {
-            result.push('[');
-            result.push_str(nt);
-            result.push_str("]-");
+        if !seq.nterm_mods.is_empty() {
+            for nt in &seq.nterm_mods {
+                result.push('[');
+                result.push_str(nt.canonical_name());
+                result.push(']');
+            }
+            result.push('-');
         }
         for (i, &aa) in seq.residues.iter().enumerate() {
             result.push(aa as char);
+            let mods_here = seq.residue_mods.get(i).map(|v| v.as_slice()).unwrap_or(&[]);
             if let Some(&ascore) = ascores.get(&i) {
-                let mod_name = if is_phospho_site(aa) {
-                    "Phospho"
-                } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
-                    "PhosphoDecoy"
-                } else if let Some(m) = seq.residue_mods.get(i).and_then(|o| o.as_deref()) {
-                    result.push('[');
-                    result.push_str(m);
-                    result.push(']');
-                    continue;
-                } else {
-                    continue;
-                };
                 let prob = (1.0 - 10.0f64.powf(-ascore / 10.0)).clamp(0.0, 1.0);
-                result.push_str(&format!("[{mod_name}|score={prob:.4}]"));
-            } else if let Some(m) = seq.residue_mods.get(i).and_then(|o| o.as_deref()) {
-                result.push('[');
-                result.push_str(m);
-                result.push(']');
+                let mut wrote_scored = false;
+                for m in mods_here {
+                    if m.is_target_phospho(self.config.add_decoys) {
+                        let label = if m.is_phospho_decoy() {
+                            "PhosphoDecoy"
+                        } else {
+                            "Phospho"
+                        };
+                        result.push_str(&format!("[{label}|score={prob:.4}]"));
+                        wrote_scored = true;
+                    } else {
+                        result.push('[');
+                        result.push_str(m.canonical_name());
+                        result.push(']');
+                    }
+                }
+                if !wrote_scored {
+                    let mod_name = if is_phospho_site(aa) {
+                        Some("Phospho")
+                    } else if self.config.add_decoys && is_phospho_decoy_site(aa) {
+                        Some("PhosphoDecoy")
+                    } else {
+                        None
+                    };
+                    if let Some(label) = mod_name {
+                        result.push_str(&format!("[{label}|score={prob:.4}]"));
+                    }
+                }
+            } else {
+                for m in mods_here {
+                    result.push('[');
+                    result.push_str(m.canonical_name());
+                    result.push(']');
+                }
             }
         }
-        if let Some(ref ct) = seq.cterm_mod {
-            result.push_str("-[");
-            result.push_str(ct);
-            result.push(']');
+        if !seq.cterm_mods.is_empty() {
+            result.push('-');
+            for ct in &seq.cterm_mods {
+                result.push('[');
+                result.push_str(ct.canonical_name());
+                result.push(']');
+            }
         }
         result
     }

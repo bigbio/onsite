@@ -105,11 +105,19 @@ fn merge_regenerated_mods(
     if psm.modifications.is_empty() {
         return regenerated;
     }
+    if regenerated.is_empty() && !psm.sequence.is_empty() && psm.peptidoform == psm.sequence {
+        return psm.modifications.clone();
+    }
     let db = ModDb::global();
     let mut covered_positions: HashSet<String> = HashSet::new();
+    let mut covered_unknown_accs: HashSet<String> = HashSet::new();
     for entry in &regenerated {
         for pos in &entry.positions {
-            covered_positions.insert(pos.position.clone());
+            if pos.position.eq_ignore_ascii_case("Unknown.0") {
+                covered_unknown_accs.insert(entry.accession.clone());
+            } else {
+                covered_positions.insert(pos.position.clone());
+            }
         }
     }
     let mut merged = regenerated;
@@ -124,8 +132,11 @@ fn merge_regenerated_mods(
             .positions
             .iter()
             .filter(|p| {
-                p.position.eq_ignore_ascii_case("Unknown.0")
-                    || (!is_managed_mod && !covered_positions.contains(&p.position))
+                if p.position.eq_ignore_ascii_case("Unknown.0") {
+                    !covered_unknown_accs.contains(&orig.accession)
+                } else {
+                    !is_managed_mod && !covered_positions.contains(&p.position)
+                }
             })
             .cloned()
             .collect();

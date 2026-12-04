@@ -276,7 +276,13 @@ fn test_phosphors_ppm_zero_precursor_mz_and_cterm_preservation() {
         },
     )
     .expect("should score in ppm mode even with precursor_mz=Some(0.0)");
-    assert_eq!(res.best_sequence.cterm_mod.as_deref(), Some("Amidated"));
+    assert_eq!(
+        res.best_sequence
+            .cterm_mods
+            .first()
+            .map(|m| m.canonical_name()),
+        Some("Amidated")
+    );
     assert!(res.best_big_p.is_finite());
 }
 

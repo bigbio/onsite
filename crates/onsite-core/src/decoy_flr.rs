@@ -296,10 +296,12 @@ fn extract_tool_psms(psms: &[PsmRecord], tool: LocalizationTool) -> Vec<Extracte
         };
         let unmod = seq.unmodified_string();
         let mut sites = Vec::new();
-        for (idx, m_opt) in seq.residue_mods.iter().enumerate() {
-            if let Some(ref m) = m_opt {
-                if m == "Phospho" || m == "PhosphoDecoy" {
-                    sites.push((idx + 1, seq.residues[idx], m.clone()));
+        for (idx, mods) in seq.residue_mods.iter().enumerate() {
+            for m in mods {
+                if m.is_phospho_decoy() {
+                    sites.push((idx + 1, seq.residues[idx], "PhosphoDecoy".to_string()));
+                } else if m.is_phospho() {
+                    sites.push((idx + 1, seq.residues[idx], "Phospho".to_string()));
                 }
             }
         }

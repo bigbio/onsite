@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use crate::chemistry::{
-    residue_internal_mass, residue_neutral_losses, ChemistryError, ModDb, PeptideSequence,
-    PROTON_MASS, WATER_MASS,
+    residue_internal_mass, residue_neutral_losses, ChemistryError, PeptideSequence, PROTON_MASS,
+    WATER_MASS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,8 +129,6 @@ pub fn generate_theoretical_spectrum(
         )));
     }
 
-    let db = ModDb::global();
-
     let mut res_masses = Vec::with_capacity(len);
     let mut res_losses: Vec<Vec<(&str, f64)>> = if cfg.add_losses {
         Vec::with_capacity(len)
@@ -140,39 +138,54 @@ pub fn generate_theoretical_spectrum(
 
     for (idx, &aa) in seq.residues.iter().enumerate() {
         let mut m = residue_internal_mass(aa).ok_or(ChemistryError::UnknownResidue(aa as char))?;
-        if let Some(ref mod_name) = seq.residue_mods[idx] {
-            m += db
-                .diff_mono_mass(mod_name, Some(aa as char))
-                .ok_or_else(|| ChemistryError::UnknownModification(mod_name.clone()))?;
+        let mut has_real_mod = false;
+        let mut losses_here: Vec<(&str, f64)> = Vec::new();
+        for mod_item in seq.residue_mods[idx]
+            .iter()
+            .chain(seq.global_mods_for_residue(aa))
+        {
+            if mod_item.is_info_only() {
+                continue;
+            }
+            has_real_mod = true;
+            m += mod_item.mono_mass_for(Some(aa as char)).ok_or_else(|| {
+                ChemistryError::UnknownModification(mod_item.canonical_name().to_string())
+            })?;
             if cfg.add_losses {
-                let mut losses_here: Vec<(&str, f64)> = Vec::new();
-                for l in db.neutral_losses(mod_name, Some(aa as char)) {
+                for l in mod_item.neutral_losses(Some(aa as char)) {
                     losses_here.push((l.formula.as_str(), l.mass));
                 }
-                res_losses.push(losses_here);
             }
-        } else if cfg.add_losses {
-            let mut losses_here: Vec<(&str, f64)> = Vec::new();
-            for &(f, lm) in residue_neutral_losses(aa) {
-                losses_here.push((f, lm));
+        }
+        if cfg.add_losses {
+            if !has_real_mod {
+                for &(f, lm) in residue_neutral_losses(aa) {
+                    losses_here.push((f, lm));
+                }
             }
             res_losses.push(losses_here);
         }
         res_masses.push(m);
     }
 
-    let nterm_mass = match &seq.nterm_mod {
-        Some(m) => db
-            .diff_mono_mass(m, None)
-            .ok_or_else(|| ChemistryError::UnknownModification(m.clone()))?,
-        None => 0.0,
-    };
-    let cterm_mass = match &seq.cterm_mod {
-        Some(m) => db
-            .diff_mono_mass(m, None)
-            .ok_or_else(|| ChemistryError::UnknownModification(m.clone()))?,
-        None => 0.0,
-    };
+    let mut nterm_mass = 0.0f64;
+    for m in seq.nterm_mods.iter().chain(seq.global_nterm_mods()) {
+        if m.is_info_only() {
+            continue;
+        }
+        nterm_mass += m
+            .mono_mass_for(None)
+            .ok_or_else(|| ChemistryError::UnknownModification(m.canonical_name().to_string()))?;
+    }
+    let mut cterm_mass = 0.0f64;
+    for m in seq.cterm_mods.iter().chain(seq.global_cterm_mods()) {
+        if m.is_info_only() {
+            continue;
+        }
+        cterm_mass += m
+            .mono_mass_for(None)
+            .ok_or_else(|| ChemistryError::UnknownModification(m.canonical_name().to_string()))?;
+    }
 
     let n_charges = (eff_max_charge - cfg.min_charge + 1) as usize;
     let est_cap = len

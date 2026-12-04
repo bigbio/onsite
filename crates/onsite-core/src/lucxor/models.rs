@@ -512,12 +512,7 @@ fn collect_training_peaks(sample: &TrainingSample<'_>, config: &LucXorConfig) ->
         return Vec::new();
     }
 
-    let seq_no_term = PeptideSequence {
-        residues: sample.sequence.residues.clone(),
-        nterm_mod: None,
-        cterm_mod: None,
-        residue_mods: sample.sequence.residue_mods.clone(),
-    };
+    let seq_no_term = sample.sequence.without_terminal_mods();
 
     let theo_cfg = TheoSpecConfig {
         add_b_ions: true,

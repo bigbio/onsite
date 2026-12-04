@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use thiserror::Error;
 
-use crate::psm::{ModPosition, ModificationEntry};
+pub use crate::proforma::{
+    CvNamespace, GlobalMod, GlobalModTarget, LocalizationTag, ModKind, Modification,
+    PeptideSequence, Peptidoform,
+};
 
 /// Monoisotopic proton mass in Da (CODATA / OpenMS `Constants::PROTON_MASS_U`).
 pub const PROTON_MASS: f64 = 1.007276466771;
@@ -104,7 +107,7 @@ pub struct ModEntry {
     pub id: String,
     pub full_name: String,
     pub unimod_num: Option<u32>,
-    pub origin: char, // 'A'..'Z' or 'X' (anywhere)
+    pub origin: char,
     pub term_spec: u8,
     pub diff_mono: f64,
     pub losses: Vec<NeutralLoss>,
@@ -386,621 +389,242 @@ impl ModDb {
     }
 }
 
-/// Convert a ProForma UNIMOD peptidoform (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`)
+/// Monoisotopic atomic mass in Da (IUPAC / OpenMS `ElementDB`) for standard elements and isotopes.
+pub fn element_mono_mass(symbol: &str, isotope: Option<u16>) -> Option<f64> {
+    match (isotope, symbol) {
+        (None | Some(1), "H") => Some(1.00782503207),
+        (Some(2), "H") | (None, "D") => Some(2.0141017778),
+        (Some(3), "H") | (None, "T") => Some(3.0160492777),
+        (None | Some(12), "C") => Some(12.0),
+        (Some(13), "C") => Some(13.0033548378),
+        (Some(14), "C") => Some(14.003241989),
+        (None | Some(14), "N") => Some(14.0030740048),
+        (Some(15), "N") => Some(15.0001088982),
+        (None | Some(16), "O") => Some(15.99491461956),
+        (Some(17), "O") => Some(16.99913170),
+        (Some(18), "O") => Some(17.9991610),
+        (None | Some(31), "P") => Some(30.97376163),
+        (None | Some(32), "S") => Some(31.97207100),
+        (Some(33), "S") => Some(32.97145876),
+        (Some(34), "S") => Some(33.96786690),
+        (None | Some(19), "F") => Some(18.99840322),
+        (None | Some(35), "Cl") => Some(34.96885268),
+        (Some(37), "Cl") => Some(36.96590260),
+        (None | Some(79), "Br") => Some(78.9183371),
+        (Some(81), "Br") => Some(80.9162906),
+        (None | Some(127), "I") => Some(126.904473),
+        (None | Some(80), "Se") => Some(79.9165213),
+        (None | Some(7), "Li") => Some(7.01600455),
+        (None | Some(23), "Na") => Some(22.9897692809),
+        (None | Some(39), "K") => Some(38.96370668),
+        (None | Some(24), "Mg") => Some(23.985041700),
+        (None | Some(40), "Ca") => Some(39.96259098),
+        (None | Some(56), "Fe") => Some(55.9349375),
+        (None | Some(63), "Cu") => Some(62.9295975),
+        (None | Some(64), "Zn") => Some(63.9291422),
+        (None | Some(11), "B") => Some(11.0093054),
+        (None | Some(28), "Si") => Some(27.9769265325),
+        _ => None,
+    }
+}
+
+/// Parse a PSI ProForma 2.0 chemical formula (e.g. `H3PO4`, `C2H2O`, `[13C2]H2O`, `C-2H-3`, `Zn1:z+2`)
+/// into its monoisotopic mass delta in Da [cite:leduc2022_proforma].
+pub fn formula_mono_mass(raw: &str) -> Option<f64> {
+    let formula_part = match raw.trim().split_once(":z") {
+        Some((head, _)) => head.trim(),
+        None => raw.trim(),
+    };
+    if formula_part.is_empty() {
+        return None;
+    }
+    let bytes = formula_part.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut total = 0.0f64;
+    let mut terms = 0usize;
+
+    while i < n {
+        while i < n && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let (iso, sym_bytes, count) = if bytes[i] == b'[' {
+            i += 1;
+            let iso_start = i;
+            while i < n && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == iso_start {
+                return None;
+            }
+            let iso: u16 = std::str::from_utf8(&bytes[iso_start..i])
+                .ok()?
+                .parse()
+                .ok()?;
+            let sym_start = i;
+            if i >= n || !bytes[i].is_ascii_uppercase() {
+                return None;
+            }
+            i += 1;
+            while i < n && bytes[i].is_ascii_lowercase() {
+                i += 1;
+            }
+            let sym = &bytes[sym_start..i];
+            let cnt = parse_formula_count(bytes, &mut i)?;
+            if i >= n || bytes[i] != b']' {
+                return None;
+            }
+            i += 1;
+            let outer_cnt = parse_formula_count(bytes, &mut i)?;
+            (Some(iso), sym, cnt.checked_mul(outer_cnt)?)
+        } else {
+            if !bytes[i].is_ascii_uppercase() {
+                return None;
+            }
+            let sym_start = i;
+            i += 1;
+            while i < n && bytes[i].is_ascii_lowercase() {
+                i += 1;
+            }
+            let sym = &bytes[sym_start..i];
+            let cnt = parse_formula_count(bytes, &mut i)?;
+            (None, sym, cnt)
+        };
+
+        let sym_str = std::str::from_utf8(sym_bytes).ok()?;
+        let atom_mass = element_mono_mass(sym_str, iso)?;
+        total += atom_mass * (count as f64);
+        terms += 1;
+    }
+    (terms > 0 && total.is_finite()).then_some(total)
+}
+
+fn parse_formula_count(bytes: &[u8], i: &mut usize) -> Option<i32> {
+    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+    let start = *i;
+    if *i < bytes.len() && (bytes[*i] == b'-' || bytes[*i] == b'+') {
+        *i += 1;
+    }
+    let digit_start = *i;
+    while *i < bytes.len() && bytes[*i].is_ascii_digit() {
+        *i += 1;
+    }
+    if *i == digit_start {
+        if *i != start {
+            return None;
+        }
+        return Some(1);
+    }
+    let s = std::str::from_utf8(&bytes[start..*i]).ok()?;
+    let val: i32 = s.parse().ok()?;
+    (val != 0).then_some(val)
+}
+
+/// Compute monoisotopic mass in Da for common ProForma 2.0 monosaccharide glycan compositions
+/// (e.g. `HexNAc2Hex3`, `Hex(5)HexNAc(2)`), returning `None` if an unrecognized unit is present.
+pub fn glycan_mono_mass(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    const UNITS: &[(&str, f64)] = &[
+        ("HexNAc", 203.079372533),
+        ("HexN", 161.068807845),
+        ("HexA", 176.032087988),
+        ("Hex", 162.0528234315),
+        ("NeuAc", 291.095416527),
+        ("NeuGc", 307.090331147),
+        ("dHex", 146.057908809),
+        ("Fuc", 146.057908809),
+        ("Pent", 132.042258745),
+        ("Kdn", 250.068867426),
+        ("Phospho", 79.966330521),
+        ("Sulph", 79.956814859),
+        ("P", 79.966330521),
+        ("S", 79.956814859),
+    ];
+    let mut rest = s;
+    let mut total = 0.0f64;
+    let mut terms = 0usize;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let &(unit, mass) = UNITS.iter().find(|&&(u, _)| rest.starts_with(u))?;
+        rest = &rest[unit.len()..];
+        let count: i32 = if let Some(after_open) = rest.strip_prefix('(') {
+            let close = after_open.find(')')?;
+            let cnt_str = after_open[..close].trim();
+            rest = &after_open[close + 1..];
+            cnt_str.parse().ok()?
+        } else {
+            let d_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if d_end == 0 {
+                1
+            } else {
+                let cnt: i32 = rest[..d_end].parse().ok()?;
+                rest = &rest[d_end..];
+                cnt
+            }
+        };
+        if count <= 0 {
+            return None;
+        }
+        total += mass * (count as f64);
+        terms += 1;
+    }
+    (terms > 0 && total.is_finite()).then_some(total)
+}
+
+/// Map core PSI-MOD accessions (`MOD:NNNNN`) to their equivalent UniMod accession.
+pub fn psi_mod_to_unimod(acc: &str) -> Option<&'static str> {
+    match acc.trim().to_ascii_uppercase().as_str() {
+        "MOD:00046" | "MOD:00047" | "MOD:00048" | "MOD:00696" => Some("UNIMOD:21"),
+        "MOD:00394" | "MOD:00408" => Some("UNIMOD:1"),
+        "MOD:00397" | "MOD:01060" => Some("UNIMOD:4"),
+        "MOD:00425" | "MOD:00719" => Some("UNIMOD:35"),
+        "MOD:00400" | "MOD:00684" | "MOD:00685" => Some("UNIMOD:7"),
+        "MOD:00674" => Some("UNIMOD:2"),
+        "MOD:00040" => Some("UNIMOD:28"),
+        "MOD:00420" => Some("UNIMOD:27"),
+        "MOD:00417" => Some("UNIMOD:5"),
+        "MOD:00083" | "MOD:00599" => Some("UNIMOD:34"),
+        "MOD:00084" => Some("UNIMOD:36"),
+        "MOD:00085" => Some("UNIMOD:37"),
+        "MOD:00110" => Some("UNIMOD:385"),
+        "MOD:00492" => Some("UNIMOD:121"),
+        "MOD:01499" => Some("UNIMOD:737"),
+        _ => None,
+    }
+}
+
+/// Convert a ProForma peptidoform (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`)
 /// into OpenMS notation (e.g. `(Acetyl)ESKS(Phospho)SPRPTAEK`), matching
 /// `onsite.idparquet.unimod_to_pyopenms_notation`.
 pub fn unimod_to_openms_notation(peptidoform: &str) -> String {
-    let db = ModDb::global();
-    let mut s = peptidoform.to_string();
-
-    if let Some(rest) = s.strip_prefix("[UNIMOD:") {
-        if let Some(end) = rest.find("]-") {
-            let num_str = &rest[..end];
-            if let Ok(u) = num_str.parse::<u32>() {
-                let fallback = format!("UNIMOD:{num_str}");
-                let name = db.unimod_to_openms_name(u).unwrap_or(&fallback);
-                s = format!("({name}){}", &rest[end + 2..]);
-            }
-        }
+    if let Ok(pf) = Peptidoform::parse(peptidoform) {
+        return pf.to_openms_string();
     }
-
-    if let Some(idx) = s.rfind("-[UNIMOD:") {
-        if s.ends_with(']') {
-            let num_str = &s[idx + 9..s.len() - 1];
-            if let Ok(u) = num_str.parse::<u32>() {
-                let fallback = format!("UNIMOD:{num_str}");
-                let name = db.unimod_to_openms_name(u).unwrap_or(&fallback);
-                s = format!("{}.({name})", &s[..idx]);
-            }
-        }
-    }
-
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 9 < bytes.len()
-            && bytes[i].is_ascii_uppercase()
-            && bytes[i + 1..].starts_with(b"[UNIMOD:")
-        {
-            if let Some(rel_end) = s[i + 9..].find(']') {
-                let num_str = &s[i + 9..i + 9 + rel_end];
-                if let Ok(u) = num_str.parse::<u32>() {
-                    let fallback = format!("UNIMOD:{num_str}");
-                    let name = db.unimod_to_openms_name(u).unwrap_or(&fallback);
-                    out.push(bytes[i] as char);
-                    out.push('(');
-                    out.push_str(name);
-                    out.push(')');
-                    i = i + 9 + rel_end + 1;
-                    continue;
-                }
-            }
-        }
-        let Some(ch) = s[i..].chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-/// Find the byte index of the closing `)` matching the opening `(` at `open_byte_idx`.
-fn find_matching_paren_byte(s: &str, open_byte_idx: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (rel, ch) in s[open_byte_idx..].char_indices() {
-        if ch == '(' {
-            depth += 1;
-        } else if ch == ')' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(open_byte_idx + rel);
-            }
-        }
-    }
-    None
+    peptidoform.to_string()
 }
 
 /// Convert an OpenMS sequence string (e.g. `(Acetyl)ESKS(Phospho)SPRPTAEK`)
 /// into ProForma UNIMOD notation (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`), matching
 /// `onsite.idparquet.pyopenms_to_unimod_notation`.
 pub fn openms_to_unimod_notation(seq_str: &str) -> String {
-    let db = ModDb::global();
-    let map_name = |name: &str| -> String {
-        db.openms_name_to_unimod(name)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| name.to_string())
-    };
-
-    let mut s = seq_str.to_string();
-
-    if s.starts_with(".(") {
-        if let Some(close) = find_matching_paren_byte(&s, 1) {
-            let name = &s[2..close];
-            s = format!("[{}]-{}", map_name(name), &s[close + 1..]);
-        }
-    } else if s.starts_with('(') {
-        if let Some(close) = find_matching_paren_byte(&s, 0) {
-            let after = &s[close + 1..];
-            if after
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_uppercase())
-            {
-                let name = &s[1..close];
-                s = format!("[{}]-{after}", map_name(name));
-            }
-        }
+    if let Ok(pf) = Peptidoform::from_openms(seq_str) {
+        return pf.to_proforma_unimod();
     }
-
-    let mut cterm_suffix = String::new();
-    if let Some(pos) = s.rfind(".(") {
-        if pos > 0 && find_matching_paren_byte(&s, pos + 1) == Some(s.len() - 1) {
-            let name = &s[pos + 2..s.len() - 1];
-            cterm_suffix = format!("-[{}]", map_name(name));
-            s.truncate(pos);
-        }
+    if let Ok(pf) = Peptidoform::parse(seq_str) {
+        return pf.to_proforma_unimod();
     }
-
-    let mut out = String::with_capacity(s.len() + 16);
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_ascii_uppercase() && i + 1 < chars.len() && chars[i + 1] == '(' {
-            let mut depth = 0usize;
-            let mut j = i + 1;
-            let mut close = None;
-            while j < chars.len() {
-                if chars[j] == '(' {
-                    depth += 1;
-                } else if chars[j] == ')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(j);
-                        break;
-                    }
-                }
-                j += 1;
-            }
-            if let Some(end) = close {
-                let name: String = chars[i + 2..end].iter().collect();
-                out.push(chars[i]);
-                out.push('[');
-                out.push_str(&map_name(&name));
-                out.push(']');
-                i = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out.push_str(&cterm_suffix);
-    out
-}
-
-/// Structured representation of a modified peptide sequence (analogous to OpenMS `AASequence`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeptideSequence {
-    pub residues: Vec<u8>,
-    pub nterm_mod: Option<String>,
-    pub cterm_mod: Option<String>,
-    pub residue_mods: Vec<Option<String>>,
-}
-
-impl PeptideSequence {
-    /// Parse either ProForma `[UNIMOD:21]` or OpenMS `(Phospho)` peptide string.
-    pub fn parse(input: &str) -> Result<Self, ChemistryError> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Err(ChemistryError::EmptySequence);
-        }
-        if trimmed.contains('[') {
-            Self::from_proforma(trimmed)
-        } else {
-            Self::from_openms(trimmed)
-        }
-    }
-
-    /// Parse a ProForma peptidoform (with `[UNIMOD:id]` or `[Name]` tags).
-    pub fn from_proforma(input: &str) -> Result<Self, ChemistryError> {
-        let openms = unimod_to_openms_notation(input);
-        if !openms.contains('[') {
-            return Self::from_openms(&openms);
-        }
-        let mut s = openms;
-        if let Some(rest) = s.strip_prefix('[') {
-            if let Some(end) = rest.find("]-") {
-                let tag = &rest[..end];
-                s = format!("({tag}){}", &rest[end + 2..]);
-            }
-        }
-        if let Some(idx) = s.rfind("-[") {
-            if s.ends_with(']') {
-                let tag = &s[idx + 2..s.len() - 1];
-                s = format!("{}.({tag})", &s[..idx]);
-            }
-        }
-        let s = s.replace('[', "(").replace(']', ")");
-        Self::from_openms(&s)
-    }
-
-    /// Parse an OpenMS sequence string (e.g., `(Acetyl)ESKS(Phospho)SPRPTAEK`, `.(Acetyl)PEPTIDE`).
-    pub fn from_openms(input: &str) -> Result<Self, ChemistryError> {
-        let s = input.trim();
-        if s.is_empty() {
-            return Err(ChemistryError::EmptySequence);
-        }
-
-        let chars: Vec<char> = s.chars().collect();
-        let n = chars.len();
-        let mut i = 0;
-        let mut nterm_mod: Option<String> = None;
-        let mut cterm_mod: Option<String> = None;
-        let mut residues: Vec<u8> = Vec::with_capacity(n);
-        let mut residue_mods: Vec<Option<String>> = Vec::with_capacity(n);
-
-        if i < n && chars[i] == '.' {
-            i += 1;
-        }
-        if i < n && chars[i] == '(' {
-            let (tag, next) = parse_paren_tag(&chars, i)?;
-            nterm_mod = Some(canonical_mod_short_name(&tag, None));
-            i = next;
-            if i < n && chars[i] == '-' {
-                i += 1;
-            }
-        }
-
-        while i < n {
-            let c = chars[i];
-            if c == '.' {
-                i += 1;
-                if i < n && chars[i] == '(' {
-                    let (tag, next) = parse_paren_tag(&chars, i)?;
-                    if next != n {
-                        return Err(ChemistryError::InvalidSyntax(format!(
-                            "C-terminal modification must appear at end of '{input}'"
-                        )));
-                    }
-                    cterm_mod = Some(canonical_mod_short_name(&tag, None));
-                    i = next;
-                } else {
-                    return Err(ChemistryError::InvalidSyntax(format!(
-                        "unexpected '.' at pos {} in '{input}'",
-                        i - 1
-                    )));
-                }
-                continue;
-            }
-            if c == '-' && i + 1 < n && chars[i + 1] == '(' {
-                let (tag, next) = parse_paren_tag(&chars, i + 1)?;
-                if next != n {
-                    return Err(ChemistryError::InvalidSyntax(format!(
-                        "C-terminal modification must appear at end of '{input}'"
-                    )));
-                }
-                cterm_mod = Some(canonical_mod_short_name(&tag, None));
-                i = next;
-                continue;
-            }
-            if c.is_ascii_alphabetic() {
-                let aa = c.to_ascii_uppercase() as u8;
-                residues.push(aa);
-                i += 1;
-                if i < n && chars[i] == '(' {
-                    let (tag, next) = parse_paren_tag(&chars, i)?;
-                    residue_mods.push(Some(canonical_mod_short_name(&tag, Some(aa as char))));
-                    i = next;
-                } else {
-                    residue_mods.push(None);
-                }
-            } else {
-                return Err(ChemistryError::InvalidSyntax(format!(
-                    "unexpected char '{c}' at pos {i} in '{input}'"
-                )));
-            }
-        }
-
-        if residues.is_empty() {
-            return Err(ChemistryError::EmptySequence);
-        }
-
-        Ok(PeptideSequence {
-            residues,
-            nterm_mod,
-            cterm_mod,
-            residue_mods,
-        })
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.residues.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.residues.is_empty()
-    }
-
-    pub fn unmodified_string(&self) -> String {
-        String::from_utf8(self.residues.clone()).unwrap_or_default()
-    }
-
-    /// Format as OpenMS `AASequence.toString()` (e.g. `(Acetyl)ESKS(Phospho)SPRPTAEK`).
-    pub fn to_openms_string(&self) -> String {
-        let mut out = String::with_capacity(self.residues.len() * 2);
-        if let Some(ref m) = self.nterm_mod {
-            out.push('(');
-            out.push_str(m);
-            out.push(')');
-        }
-        for (idx, &aa) in self.residues.iter().enumerate() {
-            out.push(aa as char);
-            if let Some(m) = self.residue_mods.get(idx).and_then(|o| o.as_deref()) {
-                out.push('(');
-                out.push_str(m);
-                out.push(')');
-            }
-        }
-        if let Some(ref m) = self.cterm_mod {
-            out.push_str(".(");
-            out.push_str(m);
-            out.push(')');
-        }
-        out
-    }
-
-    /// Format as ProForma UNIMOD string (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`).
-    pub fn to_proforma_unimod(&self) -> String {
-        let db = ModDb::global();
-        let map_tag = |m: &str| -> String {
-            db.openms_name_to_unimod(m)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| m.to_string())
-        };
-        let mut out = String::with_capacity(self.residues.len() * 2 + 16);
-        if let Some(ref m) = self.nterm_mod {
-            out.push('[');
-            out.push_str(&map_tag(m));
-            out.push_str("]-");
-        }
-        for (idx, &aa) in self.residues.iter().enumerate() {
-            out.push(aa as char);
-            if let Some(m) = self.residue_mods.get(idx).and_then(|o| o.as_deref()) {
-                out.push('[');
-                out.push_str(&map_tag(m));
-                out.push(']');
-            }
-        }
-        if let Some(ref m) = self.cterm_mod {
-            out.push_str("-[");
-            out.push_str(&map_tag(m));
-            out.push(']');
-        }
-        out
-    }
-
-    /// Monoisotopic full neutral mass plus `charge` protons (matches OpenMS `getMonoWeight(Full, charge)`).
-    pub fn mono_weight_full(&self, charge: i32) -> Result<f64, ChemistryError> {
-        if self.residue_mods.len() != self.residues.len() {
-            return Err(ChemistryError::InvalidSyntax(format!(
-                "residue_mods length ({}) does not match residues length ({})",
-                self.residue_mods.len(),
-                self.residues.len()
-            )));
-        }
-        let db = ModDb::global();
-        let mut mass = WATER_MASS + (charge as f64) * PROTON_MASS;
-        if let Some(ref m) = self.nterm_mod {
-            mass += db
-                .diff_mono_mass(m, None)
-                .ok_or_else(|| ChemistryError::UnknownModification(m.clone()))?;
-        }
-        if let Some(ref m) = self.cterm_mod {
-            mass += db
-                .diff_mono_mass(m, None)
-                .ok_or_else(|| ChemistryError::UnknownModification(m.clone()))?;
-        }
-        for (idx, &aa) in self.residues.iter().enumerate() {
-            mass += residue_internal_mass(aa).ok_or(ChemistryError::UnknownResidue(aa as char))?;
-            if let Some(ref m) = self.residue_mods[idx] {
-                mass += db
-                    .diff_mono_mass(m, Some(aa as char))
-                    .ok_or_else(|| ChemistryError::UnknownModification(m.clone()))?;
-            }
-        }
-        Ok(mass)
-    }
-
-    pub fn precursor_mz(&self, charge: i32) -> Result<f64, ChemistryError> {
-        if charge <= 0 {
-            return Err(ChemistryError::InvalidSyntax(format!(
-                "invalid charge {charge}"
-            )));
-        }
-        Ok(self.mono_weight_full(charge)? / (charge as f64))
-    }
-
-    /// Validate that every modification on this sequence resolves to a known mass.
-    pub fn validate_modifications(&self) -> Result<(), ChemistryError> {
-        if self.residue_mods.len() != self.residues.len() {
-            return Err(ChemistryError::InvalidSyntax(format!(
-                "residue_mods length ({}) does not match residues length ({})",
-                self.residue_mods.len(),
-                self.residues.len()
-            )));
-        }
-        let db = ModDb::global();
-        if let Some(ref m) = self.nterm_mod {
-            if db.diff_mono_mass(m, None).is_none() {
-                return Err(ChemistryError::UnknownModification(m.clone()));
-            }
-        }
-        if let Some(ref m) = self.cterm_mod {
-            if db.diff_mono_mass(m, None).is_none() {
-                return Err(ChemistryError::UnknownModification(m.clone()));
-            }
-        }
-        for (i, mopt) in self.residue_mods.iter().enumerate() {
-            if let Some(ref m) = mopt {
-                if db
-                    .diff_mono_mass(m, Some(self.residues[i] as char))
-                    .is_none()
-                {
-                    return Err(ChemistryError::UnknownModification(m.clone()));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Count occurrences of a modification name (exact base match, e.g., `"Phospho"`).
-    pub fn count_mod(&self, name: &str) -> usize {
-        self.residue_mods
-            .iter()
-            .filter(|m| m.as_deref() == Some(name))
-            .count()
-    }
-
-    /// Return a copy with all occurrences of `names` removed from residue modifications.
-    pub fn without_mods(&self, names: &[&str]) -> Self {
-        let mut cloned = self.clone();
-        for slot in &mut cloned.residue_mods {
-            if let Some(ref m) = slot {
-                if names.iter().any(|&target| m == target) {
-                    *slot = None;
-                }
-            }
-        }
-        cloned
-    }
-
-    /// Build the `modifications` nested column structure for idParquet, matching
-    /// `onsite.idparquet.peptidoform_to_modifications`.
-    /// `site_scores` keys are **1-based** residue indices (matching idparquet.py).
-    pub fn to_idparquet_modifications(
-        &self,
-        site_scores: Option<&HashMap<usize, f64>>,
-    ) -> Vec<ModificationEntry> {
-        let db = ModDb::global();
-        let mut entries = Vec::new();
-
-        if let Some(ref m) = self.nterm_mod {
-            if let Some(acc) = db.openms_name_to_unimod(m) {
-                let name = acc
-                    .strip_prefix("UNIMOD:")
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .and_then(|u| db.unimod_to_openms_name(u))
-                    .unwrap_or(acc)
-                    .to_string();
-                entries.push(ModificationEntry {
-                    name,
-                    accession: acc.to_string(),
-                    positions: vec![ModPosition {
-                        position: "N-term.0".to_string(),
-                        scores: None,
-                    }],
-                });
-            }
-        }
-
-        let mut order: Vec<String> = Vec::new();
-        let mut grouped: HashMap<String, Vec<ModPosition>> = HashMap::new();
-        for (idx, m_opt) in self
-            .residue_mods
-            .iter()
-            .take(self.residues.len())
-            .enumerate()
-        {
-            if let Some(ref m) = m_opt {
-                if let Some(acc) = db.openms_name_to_unimod(m) {
-                    let acc_str = acc.to_string();
-                    if !grouped.contains_key(&acc_str) {
-                        order.push(acc_str.clone());
-                    }
-                    let pos_1based = idx + 1;
-                    let aa = self.residues[idx] as char;
-                    let score = site_scores.and_then(|map| map.get(&pos_1based).copied());
-                    grouped.entry(acc_str).or_default().push(ModPosition {
-                        position: format!("{aa}.{pos_1based}"),
-                        scores: score,
-                    });
-                }
-            }
-        }
-
-        if let Some(ref m) = self.cterm_mod {
-            if let Some(acc) = db.openms_name_to_unimod(m) {
-                let acc_str = acc.to_string();
-                if !grouped.contains_key(&acc_str) {
-                    order.push(acc_str.clone());
-                }
-                let pos_cterm = self.residues.len() + 1;
-                grouped.entry(acc_str).or_default().push(ModPosition {
-                    position: format!("C-term.{pos_cterm}"),
-                    scores: None,
-                });
-            }
-        }
-
-        for acc in order {
-            let name = acc
-                .strip_prefix("UNIMOD:")
-                .and_then(|n| n.parse::<u32>().ok())
-                .and_then(|u| db.unimod_to_openms_name(u))
-                .unwrap_or(&acc)
-                .to_string();
-            let positions = grouped.remove(&acc).unwrap_or_default();
-            entries.push(ModificationEntry {
-                name,
-                accession: acc,
-                positions,
-            });
-        }
-
-        entries
-    }
-}
-
-fn parse_paren_tag(chars: &[char], open_idx: usize) -> Result<(String, usize), ChemistryError> {
-    let mut depth = 0usize;
-    let mut j = open_idx;
-    while j < chars.len() {
-        if chars[j] == '(' {
-            depth += 1;
-        } else if chars[j] == ')' {
-            depth -= 1;
-            if depth == 0 {
-                let tag: String = chars[open_idx + 1..j].iter().collect();
-                return Ok((tag, j + 1));
-            }
-        }
-        j += 1;
-    }
-    Err(ChemistryError::InvalidSyntax(
-        "unclosed '(' in modification tag".to_string(),
-    ))
-}
-
-fn numeric_mass_tolerance(raw: &str) -> f64 {
-    let decimals = raw
-        .split_once('.')
-        .map(|(_, frac)| {
-            frac.bytes()
-                .take_while(|b| b.is_ascii_digit())
-                .count()
-                .min(6)
-        })
-        .unwrap_or(0);
-    (10f64.powi(-(decimals as i32)) * 1.5).clamp(1e-4, 0.05)
-}
-
-fn canonical_mod_short_name(tag: &str, origin: Option<char>) -> String {
-    let trimmed = tag.trim();
-    if let Some((base, _)) = trimmed.split_once(" (") {
-        if base == "Phospho" || base == "PhosphoDecoy" {
-            return base.to_string();
-        }
-    }
-    if trimmed == "PhosphoDecoy" || trimmed == "Phospho" {
-        return trimmed.to_string();
-    }
-    let db = ModDb::global();
-    if let Some(entry) = db.lookup(trimmed, origin) {
-        if !entry.short_name.is_empty() {
-            return entry.short_name.clone();
-        }
-    }
-    if trimmed.starts_with('+') || trimmed.starts_with('-') {
-        if let Ok(delta) = trimmed.parse::<f64>() {
-            if delta.is_finite() {
-                let tol = numeric_mass_tolerance(trimmed);
-                if let Some(entry) = db.lookup_by_mass_delta(delta, origin, tol) {
-                    if !entry.short_name.is_empty() && entry.unimod_num != Some(99913) {
-                        return entry.short_name.clone();
-                    }
-                }
-            }
-        }
-    } else if trimmed.contains('.') {
-        if let (Some(aa), Ok(abs_mass)) = (origin, trimmed.parse::<f64>()) {
-            if abs_mass.is_finite() {
-                if let Some(res_mass) = residue_internal_mass(aa as u8) {
-                    let delta = abs_mass - res_mass;
-                    let tol = numeric_mass_tolerance(trimmed);
-                    if let Some(entry) = db.lookup_by_mass_delta(delta, origin, tol) {
-                        if !entry.short_name.is_empty() && entry.unimod_num != Some(99913) {
-                            return entry.short_name.clone();
-                        }
-                    }
-                }
-            }
-        }
-    }
-    trimmed.to_string()
+    seq_str.to_string()
 }
 
 #[cfg(test)]
@@ -1015,22 +639,22 @@ mod tests {
         let back = openms_to_unimod_notation(&oms);
         assert_eq!(back, pf);
 
-        let seq = PeptideSequence::parse(pf).unwrap();
+        let seq = Peptidoform::parse(pf).unwrap();
         assert_eq!(seq.unmodified_string(), "EYRLKQVSTAK");
-        assert_eq!(seq.nterm_mod.as_deref(), Some("Acetyl"));
-        assert_eq!(seq.residue_mods[1].as_deref(), Some("Phospho"));
-        assert_eq!(seq.residue_mods[7].as_deref(), Some("Phospho"));
+        assert_eq!(seq.nterm_mods.len(), 1);
+        assert_eq!(seq.nterm_mods[0].canonical_name(), "Acetyl");
+        assert!(seq.residue_mods[1][0].is_phospho());
+        assert!(seq.residue_mods[7][0].is_phospho());
         assert_eq!(seq.to_openms_string(), oms);
         assert_eq!(seq.to_proforma_unimod(), pf);
 
-        // Matches rep1 psms.parquet calculated_mz = 762.846593567721
         let mz = seq.precursor_mz(2).unwrap();
         assert!((mz - 762.846593567721).abs() < 1e-4, "got {mz}");
     }
 
     #[test]
     fn test_phospho_decoy_mapping() {
-        let seq = PeptideSequence::from_openms("ESKA(PhosphoDecoy)SPR").unwrap();
+        let seq = Peptidoform::from_openms("ESKA(PhosphoDecoy)SPR").unwrap();
         assert_eq!(seq.to_proforma_unimod(), "ESKA[UNIMOD:99913]SPR");
         let db = ModDb::global();
         let m = db.diff_mono_mass("PhosphoDecoy", Some('A')).unwrap();
@@ -1039,7 +663,7 @@ mod tests {
 
     #[test]
     fn test_idparquet_modifications_format() {
-        let seq = PeptideSequence::parse("[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK").unwrap();
+        let seq = Peptidoform::parse("[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK").unwrap();
         let mut scores = HashMap::new();
         scores.insert(4usize, 42.5);
         let mods = seq.to_idparquet_modifications(Some(&scores));

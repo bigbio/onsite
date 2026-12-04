@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use rayon::prelude::*;
 
 use crate::chemistry::{
-    residue_internal_mass, PeptideSequence, PHOSPHO_MASS, PROTON_MASS, WATER_MASS,
+    residue_internal_mass, Modification, PeptideSequence, PHOSPHO_MASS, PROTON_MASS, WATER_MASS,
 };
 use crate::lucxor::config::{LucXorConfig, OXIDATION_MASS};
 use crate::lucxor::flr::FlrCalculator;
@@ -524,8 +524,8 @@ fn score_psm_round1(
     let mut ox_prefix = vec![0usize; n + 1];
     for i in 0..n {
         let is_non_target = prep.seq.residue_mods[i]
-            .as_deref()
-            .is_some_and(|m| m != "Phospho" && m != "PhosphoDecoy");
+            .iter()
+            .any(|m| !m.is_info_only() && !m.is_target_phospho(true));
         ox_prefix[i + 1] = ox_prefix[i] + usize::from(is_non_target);
     }
 
@@ -741,14 +741,17 @@ fn finalize_round2(
     }
     let best_sites = &real_perms[best_idx].0;
 
-    let mut localized = prep.seq.without_mods(&["Phospho", "PhosphoDecoy"]);
+    let mut localized = prep.seq.without_target_phospho(true);
     for &pos in best_sites {
         let aa = localized.residues[pos].to_ascii_uppercase();
-        localized.residue_mods[pos] = Some(if aa == b'A' {
-            "PhosphoDecoy".to_string()
-        } else {
-            "Phospho".to_string()
-        });
+        localized.add_residue_mod(
+            pos,
+            if aa == b'A' {
+                Modification::phospho_decoy()
+            } else {
+                Modification::phospho()
+            },
+        );
     }
 
     let mut all_sites: HashSet<usize> = HashSet::new();
