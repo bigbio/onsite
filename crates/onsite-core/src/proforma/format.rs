@@ -1,5 +1,4 @@
-//! ProForma 2.0, canonical ProForma UNIMOD, and OpenMS formatters for [`Peptidoform`]
-//! [cite:leduc2022_proforma].
+//! ProForma 2.0 and OpenMS formatters for [`Peptidoform`] [cite:leduc2022_proforma].
 
 use std::collections::BTreeMap;
 
@@ -20,49 +19,39 @@ fn append_localization(out: &mut String, loc: &LocalizationTag) {
     }
 }
 
-pub(crate) fn format_mod_proforma(m: &Modification) -> String {
-    let mut out = match &m.kind {
+fn format_mod_body(m: &Modification, prefer_unimod: bool) -> String {
+    if prefer_unimod {
+        if let Some(u) = m.unimod_accession() {
+            return u.to_string();
+        }
+    }
+    match &m.kind {
         ModKind::Cv { accession, .. } => accession.to_string(),
+        ModKind::Named { name, .. } if prefer_unimod => ModDb::global()
+            .openms_name_to_unimod(name)
+            .map(str::to_string)
+            .unwrap_or_else(|| name.to_string()),
         ModKind::Named { name, .. } => name.to_string(),
         ModKind::MassDelta { raw, .. } => raw.clone(),
         ModKind::Formula { formula, .. } => format!("Formula:{formula}"),
         ModKind::Glycan { composition } => format!("Glycan:{composition}"),
-        ModKind::Info { text } => {
-            if text.starts_with('#') {
-                return text.clone();
-            }
-            format!("INFO:{text}")
+        ModKind::Info { text } if text.starts_with('#') => text.clone(),
+        ModKind::Info { text } => format!("INFO:{text}"),
+    }
+}
+
+pub(crate) fn format_mod_proforma(m: &Modification) -> String {
+    let mut out = format_mod_body(m, false);
+    if !matches!(&m.kind, ModKind::Info { text } if text.starts_with('#')) {
+        if let Some(ref loc) = m.localization {
+            append_localization(&mut out, loc);
         }
-    };
-    if let Some(ref loc) = m.localization {
-        append_localization(&mut out, loc);
     }
     out
 }
 
 pub(crate) fn format_mod_proforma_unimod(m: &Modification) -> String {
-    if let Some(u) = m.unimod_accession() {
-        return u.to_string();
-    }
-    match &m.kind {
-        ModKind::Cv { accession, .. } => accession.to_string(),
-        ModKind::Named { name, .. } => {
-            let db = ModDb::global();
-            db.openms_name_to_unimod(name)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| name.to_string())
-        }
-        ModKind::MassDelta { raw, .. } => raw.clone(),
-        ModKind::Formula { formula, .. } => format!("Formula:{formula}"),
-        ModKind::Glycan { composition } => format!("Glycan:{composition}"),
-        ModKind::Info { text } => {
-            if text.starts_with('#') {
-                text.clone()
-            } else {
-                format!("INFO:{text}")
-            }
-        }
-    }
+    format_mod_body(m, true)
 }
 
 pub(crate) fn format_mod_openms(m: &Modification) -> String {
@@ -73,15 +62,13 @@ pub(crate) fn format_mod_openms(m: &Modification) -> String {
             if let Some(n) = name {
                 return n.to_string();
             }
-            if let Some(u) = m.unimod_accession() {
-                if let Some(num) = u
-                    .strip_prefix("UNIMOD:")
-                    .and_then(|s| s.parse::<u32>().ok())
-                {
-                    if let Some(short) = ModDb::global().unimod_to_openms_name(num) {
-                        return short.to_string();
-                    }
-                }
+            if let Some(short) = m
+                .unimod_accession()
+                .and_then(|u| u.strip_prefix("UNIMOD:"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .and_then(|num| ModDb::global().unimod_to_openms_name(num))
+            {
+                return short.to_string();
             }
             accession.to_string()
         }
@@ -96,19 +83,20 @@ pub(crate) fn format_mod_openms(m: &Modification) -> String {
 }
 
 fn push_global_mods(out: &mut String, seq: &Peptidoform, prefer_unimod: bool) {
+    let fmt = |m: &Modification| {
+        if prefer_unimod {
+            format_mod_proforma_unimod(m)
+        } else {
+            format_mod_proforma(m)
+        }
+    };
     for g in &seq.global_mods {
         out.push('<');
         match &g.target {
             GlobalModTarget::Isotope(iso) => out.push_str(iso),
             GlobalModTarget::Residues(res) => {
                 if let Some(ref m) = g.modification {
-                    out.push('[');
-                    out.push_str(&if prefer_unimod {
-                        format_mod_proforma_unimod(m)
-                    } else {
-                        format_mod_proforma(m)
-                    });
-                    out.push_str("]@");
+                    out.push_str(&format!("[{}]@", fmt(m)));
                     for (idx, &b) in res.iter().enumerate() {
                         if idx > 0 {
                             out.push(',');
@@ -117,30 +105,14 @@ fn push_global_mods(out: &mut String, seq: &Peptidoform, prefer_unimod: bool) {
                     }
                 }
             }
-            GlobalModTarget::NTerm(aa) => {
+            GlobalModTarget::NTerm(aa) | GlobalModTarget::CTerm(aa) => {
                 if let Some(ref m) = g.modification {
-                    out.push('[');
-                    out.push_str(&if prefer_unimod {
-                        format_mod_proforma_unimod(m)
+                    let term = if matches!(g.target, GlobalModTarget::NTerm(_)) {
+                        "N-term"
                     } else {
-                        format_mod_proforma(m)
-                    });
-                    out.push_str("]@N-term");
-                    if let Some(b) = aa {
-                        out.push(':');
-                        out.push(*b as char);
-                    }
-                }
-            }
-            GlobalModTarget::CTerm(aa) => {
-                if let Some(ref m) = g.modification {
-                    out.push('[');
-                    out.push_str(&if prefer_unimod {
-                        format_mod_proforma_unimod(m)
-                    } else {
-                        format_mod_proforma(m)
-                    });
-                    out.push_str("]@C-term");
+                        "C-term"
+                    };
+                    out.push_str(&format!("[{}]@{term}", fmt(m)));
                     if let Some(b) = aa {
                         out.push(':');
                         out.push(*b as char);
@@ -152,98 +124,44 @@ fn push_global_mods(out: &mut String, seq: &Peptidoform, prefer_unimod: bool) {
     }
 }
 
-pub(crate) fn format_peptidoform_proforma(seq: &Peptidoform, prefer_unimod: bool) -> String {
+fn format_proforma_impl(
+    seq: &Peptidoform,
+    prefer_unimod: bool,
+    scores: Option<(&BTreeMap<usize, f64>, &str)>,
+) -> String {
     let mut out = String::with_capacity(seq.residues.len() * 2 + 24);
-    let fmt_tag = |m: &Modification| -> String {
+    let fmt_tag = |m: &Modification| {
         if prefer_unimod {
             format_mod_proforma_unimod(m)
         } else {
             format_mod_proforma(m)
         }
     };
-
     push_global_mods(&mut out, seq, prefer_unimod);
-
     for m in &seq.labile_mods {
-        out.push('{');
-        out.push_str(&fmt_tag(m));
-        out.push('}');
+        out.push_str(&format!("{{{}}}", fmt_tag(m)));
     }
     for m in &seq.unlocalized_mods {
-        out.push('[');
-        out.push_str(&fmt_tag(m));
-        out.push_str("]?");
+        out.push_str(&format!("[{}]?", fmt_tag(m)));
     }
     if !seq.nterm_mods.is_empty() {
         for m in &seq.nterm_mods {
-            out.push('[');
-            out.push_str(&fmt_tag(m));
-            out.push(']');
-        }
-        out.push('-');
-    }
-    for (idx, &aa) in seq.residues.iter().enumerate() {
-        out.push(aa as char);
-        if let Some(mods) = seq.residue_mods.get(idx) {
-            for m in mods {
-                out.push('[');
-                out.push_str(&fmt_tag(m));
-                out.push(']');
-            }
-        }
-    }
-    if !seq.cterm_mods.is_empty() {
-        out.push('-');
-        for m in &seq.cterm_mods {
-            out.push('[');
-            out.push_str(&fmt_tag(m));
-            out.push(']');
-        }
-    }
-    if let Some(z) = seq.charge {
-        out.push('/');
-        out.push_str(&z.to_string());
-    }
-    out
-}
-
-pub(crate) fn format_peptidoform_with_scores(
-    seq: &Peptidoform,
-    site_scores_0based: &BTreeMap<usize, f64>,
-    group_prefix: &str,
-) -> String {
-    let mut out = String::with_capacity(seq.residues.len() * 3 + 24);
-    push_global_mods(&mut out, seq, true);
-    for m in &seq.labile_mods {
-        out.push('{');
-        out.push_str(&format_mod_proforma_unimod(m));
-        out.push('}');
-    }
-    for m in &seq.unlocalized_mods {
-        out.push('[');
-        out.push_str(&format_mod_proforma_unimod(m));
-        out.push_str("]?");
-    }
-    if !seq.nterm_mods.is_empty() {
-        for m in &seq.nterm_mods {
-            out.push('[');
-            out.push_str(&format_mod_proforma_unimod(m));
-            out.push(']');
+            out.push_str(&format!("[{}]", fmt_tag(m)));
         }
         out.push('-');
     }
     let mut group_idx = 0usize;
     for (idx, &aa) in seq.residues.iter().enumerate() {
         out.push(aa as char);
-        let site_score = site_scores_0based.get(&idx).copied();
+        let site_score = scores.and_then(|(map, _)| map.get(&idx).copied());
         if let Some(mods) = seq.residue_mods.get(idx) {
             for m in mods {
                 out.push('[');
-                out.push_str(&format_mod_proforma_unimod(m));
-                if let Some(sc) = site_score {
+                out.push_str(&fmt_tag(m));
+                if let (Some(sc), Some((_, prefix))) = (site_score, scores) {
                     if m.is_target_phospho(true) {
                         group_idx += 1;
-                        out.push_str(&format!("#{group_prefix}{group_idx}({sc:.4})"));
+                        out.push_str(&format!("#{prefix}{group_idx}({sc:.4})"));
                     }
                 }
                 out.push(']');
@@ -253,51 +171,55 @@ pub(crate) fn format_peptidoform_with_scores(
     if !seq.cterm_mods.is_empty() {
         out.push('-');
         for m in &seq.cterm_mods {
-            out.push('[');
-            out.push_str(&format_mod_proforma_unimod(m));
-            out.push(']');
+            out.push_str(&format!("[{}]", fmt_tag(m)));
         }
     }
     if let Some(z) = seq.charge {
-        out.push('/');
-        out.push_str(&z.to_string());
+        out.push_str(&format!("/{z}"));
     }
     out
 }
 
+pub(crate) fn format_peptidoform_proforma(seq: &Peptidoform, prefer_unimod: bool) -> String {
+    format_proforma_impl(seq, prefer_unimod, None)
+}
+
+pub(crate) fn format_peptidoform_with_scores(
+    seq: &Peptidoform,
+    site_scores_0based: &BTreeMap<usize, f64>,
+    group_prefix: &str,
+) -> String {
+    format_proforma_impl(seq, true, Some((site_scores_0based, group_prefix)))
+}
+
 pub(crate) fn format_peptidoform_openms(seq: &Peptidoform) -> String {
     let mut out = String::with_capacity(seq.residues.len() * 2 + 16);
-    for m in seq.nterm_mods.iter().chain(seq.global_nterm_mods()) {
-        if m.is_info_only() {
-            continue;
-        }
-        out.push('(');
-        out.push_str(&format_mod_openms(m));
-        out.push(')');
+    for m in seq
+        .nterm_mods
+        .iter()
+        .chain(seq.global_nterm_mods())
+        .filter(|m| !m.is_info_only())
+    {
+        out.push_str(&format!("({})", format_mod_openms(m)));
     }
     for (idx, &aa) in seq.residues.iter().enumerate() {
         out.push(aa as char);
-        let inline = seq
-            .residue_mods
-            .get(idx)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
-        for m in inline.iter().chain(seq.global_mods_for_residue(aa)) {
-            if m.is_info_only() {
-                continue;
-            }
-            out.push('(');
-            out.push_str(&format_mod_openms(m));
-            out.push(')');
+        let inline = seq.residue_mods.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+        for m in inline
+            .iter()
+            .chain(seq.global_mods_for_residue(aa))
+            .filter(|m| !m.is_info_only())
+        {
+            out.push_str(&format!("({})", format_mod_openms(m)));
         }
     }
-    for m in seq.cterm_mods.iter().chain(seq.global_cterm_mods()) {
-        if m.is_info_only() {
-            continue;
-        }
-        out.push_str(".(");
-        out.push_str(&format_mod_openms(m));
-        out.push(')');
+    for m in seq
+        .cterm_mods
+        .iter()
+        .chain(seq.global_cterm_mods())
+        .filter(|m| !m.is_info_only())
+    {
+        out.push_str(&format!(".({})", format_mod_openms(m)));
     }
     out
 }

@@ -92,7 +92,6 @@ pub fn detect_output_format<P: AsRef<Path>>(path: P) -> Result<IdFormat, IdIoErr
     Err(IdIoError::UnknownFormat(p.display().to_string()))
 }
 
-/// Unified in-memory dataset loaded from `idParquet`, `idXML`, or `mzIdentML`.
 #[derive(Debug, Clone)]
 pub struct IdDataset {
     pub format: IdFormat,
@@ -102,7 +101,6 @@ pub struct IdDataset {
     pub source_idparquet: Option<IdParquetDataset>,
 }
 
-/// Load identifications automatically dispatching on format (`idParquet`, `idXML`, `mzIdentML`).
 pub fn read_identifications<P: AsRef<Path>>(path: P) -> Result<IdDataset, IdIoError> {
     let fmt = detect_format(&path)?;
     match fmt {
@@ -141,10 +139,6 @@ pub fn read_identifications<P: AsRef<Path>>(path: P) -> Result<IdDataset, IdIoEr
     }
 }
 
-/// Save updated PSMs dispatching on output path extension (`idParquet`, `idXML`, `mzIdentML`).
-///
-/// When both input and output are `idParquet`, preserves the exact source Arrow schema and
-/// companion parquet files. Otherwise converts cleanly across formats.
 pub fn write_identifications<P: AsRef<Path>>(
     out_path: P,
     dataset: &IdDataset,

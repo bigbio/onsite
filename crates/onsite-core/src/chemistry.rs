@@ -1,9 +1,4 @@
-//! Amino acid masses, OpenMS/UniMod modification database, and peptide sequence parsing.
-//!
-//! All monoisotopic masses and modification mappings are matched to OpenMS's
-//! `ResidueDB` and `ModificationsDB` so theoretical spectra and ProForma/OpenMS
-//! conversions achieve exact numerical parity with `bigbio/onsite` without any
-//! runtime C++/PyOpenMS dependency.
+//! Amino acid masses, embedded OpenMS/UniMod database, and formula/glycan resolvers [cite:leduc2022_proforma].
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -14,23 +9,14 @@ pub use crate::proforma::{
     PeptideSequence, Peptidoform,
 };
 
-/// Monoisotopic proton mass in Da (CODATA / OpenMS `Constants::PROTON_MASS_U`).
 pub const PROTON_MASS: f64 = 1.007276466771;
-/// Monoisotopic H2O mass in Da (OpenMS `EmpiricalFormula("H2O")`).
 pub const WATER_MASS: f64 = 18.0105650638;
-/// Monoisotopic NH3 mass in Da (OpenMS `EmpiricalFormula("NH3")`).
 pub const NH3_MASS: f64 = 17.0265490957;
-/// Monoisotopic H3PO4 neutral-loss mass in Da (OpenMS `EmpiricalFormula("H3PO4")`).
 pub const H3PO4_MASS: f64 = 97.9768965857;
-/// Monoisotopic HPO3 neutral-loss mass in Da (OpenMS `EmpiricalFormula("HPO3")`).
 pub const HPO3_MASS: f64 = 79.9663315219;
-/// Monoisotopic Phospho (UNIMOD:21) delta mass in Da.
 pub const PHOSPHO_MASS: f64 = 79.966331;
-/// Monoisotopic Oxidation (UNIMOD:35) delta mass in Da.
 pub const OXIDATION_MASS: f64 = 15.994915;
-/// Monoisotopic CH2N2 neutral-loss mass in Da.
 pub const C1H2N2_MASS: f64 = 42.0217980638;
-/// Monoisotopic CH2NO neutral-loss mass in Da.
 pub const C1H2N1O1_MASS: f64 = 44.0136390638;
 
 #[derive(Debug, Error)]
@@ -74,14 +60,12 @@ const RESIDUE_MASSES: [Option<f64>; 26] = [
     None,
 ];
 
-/// Monoisotopic internal residue mass matching OpenMS `Residue::Internal`.
 #[inline]
 pub fn residue_internal_mass(aa: u8) -> Option<f64> {
     let idx = aa.to_ascii_uppercase().checked_sub(b'A')? as usize;
     *RESIDUE_MASSES.get(idx)?
 }
 
-/// Unmodified residue neutral losses matching OpenMS `Residue::getLossFormulas()`.
 pub fn residue_neutral_losses(aa: u8) -> &'static [(&'static str, f64)] {
     match aa.to_ascii_uppercase() {
         b'D' | b'E' | b'S' | b'T' => &[("H2O1", WATER_MASS)],
@@ -113,20 +97,13 @@ pub struct ModEntry {
     pub losses: Vec<NeutralLoss>,
 }
 
-/// Embedded OpenMS/UniMod modification database.
 pub struct ModDb {
     entries: Vec<ModEntry>,
-    /// "21" -> "Phospho"
     unimod_to_short: HashMap<u32, String>,
-    /// "Phospho" / "Phosphorylation" -> "UNIMOD:21"
     name_to_unimod: HashMap<String, String>,
-    /// (lowercase_name, origin_upper) -> index into entries
     by_name_origin: HashMap<(String, char), usize>,
-    /// lowercase_name -> first index into entries
     by_name: HashMap<String, usize>,
-    /// (unimod_num, origin_upper) -> index into entries
     by_unimod_origin: HashMap<(u32, char), usize>,
-    /// unimod_num -> first index into entries
     by_unimod: HashMap<u32, usize>,
 }
 
@@ -273,7 +250,6 @@ impl ModDb {
         None
     }
 
-    /// Look up a modification by name or `UNIMOD:N` accession, optionally preferring a specific origin residue.
     pub fn lookup(&self, name_or_acc: &str, origin: Option<char>) -> Option<&ModEntry> {
         let trimmed = name_or_acc.trim();
         let origin_upper = origin.map(|c| c.to_ascii_uppercase());
@@ -323,30 +299,20 @@ impl ModDb {
         None
     }
 
-    /// Resolve monoisotopic delta mass for a modification name, UNIMOD tag, or signed float (`+79.9663`).
     pub fn diff_mono_mass(&self, name_or_acc: &str, origin: Option<char>) -> Option<f64> {
         let trimmed = name_or_acc.trim();
         if trimmed.starts_with('+') || trimmed.starts_with('-') {
-            if let Ok(val) = trimmed.parse::<f64>() {
-                if val.is_finite() {
-                    return Some(val);
-                }
-            }
-            return None;
+            return trimmed.parse::<f64>().ok().filter(|v| v.is_finite());
         }
         self.lookup(trimmed, origin).map(|e| e.diff_mono)
     }
 
-    /// Neutral losses for a modification on a given residue.
     pub fn neutral_losses(&self, name_or_acc: &str, origin: Option<char>) -> &[NeutralLoss] {
         self.lookup(name_or_acc, origin)
             .map(|e| e.losses.as_slice())
             .unwrap_or(&[])
     }
 
-    /// Resolve a modification by monoisotopic mass delta and optional target residue
-    /// (used as a fallback when parsing mzIdentML `<Modification monoisotopicMassDelta="...">`
-    /// without a UNIMOD cvParam).
     pub fn lookup_by_mass_delta(
         &self,
         delta: f64,
@@ -389,7 +355,6 @@ impl ModDb {
     }
 }
 
-/// Monoisotopic atomic mass in Da (IUPAC / OpenMS `ElementDB`) for standard elements and isotopes.
 pub fn element_mono_mass(symbol: &str, isotope: Option<u16>) -> Option<f64> {
     match (isotope, symbol) {
         (None | Some(1), "H") => Some(1.00782503207),
@@ -428,75 +393,59 @@ pub fn element_mono_mass(symbol: &str, isotope: Option<u16>) -> Option<f64> {
     }
 }
 
-/// Parse a PSI ProForma 2.0 chemical formula (e.g. `H3PO4`, `C2H2O`, `[13C2]H2O`, `C-2H-3`, `Zn1:z+2`)
-/// into its monoisotopic mass delta in Da [cite:leduc2022_proforma].
+fn read_element_symbol<'a>(bytes: &'a [u8], i: &mut usize) -> Option<&'a str> {
+    if *i >= bytes.len() || !bytes[*i].is_ascii_uppercase() {
+        return None;
+    }
+    let start = *i;
+    *i += 1;
+    while *i < bytes.len() && bytes[*i].is_ascii_lowercase() {
+        *i += 1;
+    }
+    std::str::from_utf8(&bytes[start..*i]).ok()
+}
+
 pub fn formula_mono_mass(raw: &str) -> Option<f64> {
-    let formula_part = match raw.trim().split_once(":z") {
-        Some((head, _)) => head.trim(),
-        None => raw.trim(),
-    };
+    let formula_part = raw
+        .trim()
+        .split_once(":z")
+        .map_or(raw.trim(), |(h, _)| h.trim());
     if formula_part.is_empty() {
         return None;
     }
     let bytes = formula_part.as_bytes();
-    let n = bytes.len();
-    let mut i = 0usize;
-    let mut total = 0.0f64;
-    let mut terms = 0usize;
-
-    while i < n {
-        while i < n && bytes[i].is_ascii_whitespace() {
+    let (mut i, mut total, mut terms) = (0usize, 0.0f64, 0usize);
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if i >= n {
+        if i >= bytes.len() {
             break;
         }
-        let (iso, sym_bytes, count) = if bytes[i] == b'[' {
+        let (iso, sym, count) = if bytes[i] == b'[' {
             i += 1;
             let iso_start = i;
-            while i < n && bytes[i].is_ascii_digit() {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
-            }
-            if i == iso_start {
-                return None;
             }
             let iso: u16 = std::str::from_utf8(&bytes[iso_start..i])
                 .ok()?
                 .parse()
                 .ok()?;
-            let sym_start = i;
-            if i >= n || !bytes[i].is_ascii_uppercase() {
-                return None;
-            }
-            i += 1;
-            while i < n && bytes[i].is_ascii_lowercase() {
-                i += 1;
-            }
-            let sym = &bytes[sym_start..i];
+            let sym = read_element_symbol(bytes, &mut i)?;
             let cnt = parse_formula_count(bytes, &mut i)?;
-            if i >= n || bytes[i] != b']' {
+            if i >= bytes.len() || bytes[i] != b']' {
                 return None;
             }
             i += 1;
-            let outer_cnt = parse_formula_count(bytes, &mut i)?;
-            (Some(iso), sym, cnt.checked_mul(outer_cnt)?)
+            let outer = parse_formula_count(bytes, &mut i)?;
+            (Some(iso), sym, cnt.checked_mul(outer)?)
         } else {
-            if !bytes[i].is_ascii_uppercase() {
-                return None;
-            }
-            let sym_start = i;
-            i += 1;
-            while i < n && bytes[i].is_ascii_lowercase() {
-                i += 1;
-            }
-            let sym = &bytes[sym_start..i];
+            let sym = read_element_symbol(bytes, &mut i)?;
             let cnt = parse_formula_count(bytes, &mut i)?;
             (None, sym, cnt)
         };
-
-        let sym_str = std::str::from_utf8(sym_bytes).ok()?;
-        let atom_mass = element_mono_mass(sym_str, iso)?;
-        total += atom_mass * (count as f64);
+        total += element_mono_mass(sym, iso)? * (count as f64);
         terms += 1;
     }
     (terms > 0 && total.is_finite()).then_some(total)
@@ -525,8 +474,6 @@ fn parse_formula_count(bytes: &[u8], i: &mut usize) -> Option<i32> {
     (val != 0).then_some(val)
 }
 
-/// Compute monoisotopic mass in Da for common ProForma 2.0 monosaccharide glycan compositions
-/// (e.g. `HexNAc2Hex3`, `Hex(5)HexNAc(2)`), returning `None` if an unrecognized unit is present.
 pub fn glycan_mono_mass(raw: &str) -> Option<f64> {
     let s = raw.trim();
     if s.is_empty() {
@@ -582,7 +529,6 @@ pub fn glycan_mono_mass(raw: &str) -> Option<f64> {
     (terms > 0 && total.is_finite()).then_some(total)
 }
 
-/// Map core PSI-MOD accessions (`MOD:NNNNN`) to their equivalent UniMod accession.
 pub fn psi_mod_to_unimod(acc: &str) -> Option<&'static str> {
     match acc.trim().to_ascii_uppercase().as_str() {
         "MOD:00046" | "MOD:00047" | "MOD:00048" | "MOD:00696" => Some("UNIMOD:21"),
@@ -604,27 +550,15 @@ pub fn psi_mod_to_unimod(acc: &str) -> Option<&'static str> {
     }
 }
 
-/// Convert a ProForma peptidoform (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`)
-/// into OpenMS notation (e.g. `(Acetyl)ESKS(Phospho)SPRPTAEK`), matching
-/// `onsite.idparquet.unimod_to_pyopenms_notation`.
 pub fn unimod_to_openms_notation(peptidoform: &str) -> String {
-    if let Ok(pf) = Peptidoform::parse(peptidoform) {
-        return pf.to_openms_string();
-    }
-    peptidoform.to_string()
+    Peptidoform::parse(peptidoform)
+        .map_or_else(|_| peptidoform.to_string(), |pf| pf.to_openms_string())
 }
 
-/// Convert an OpenMS sequence string (e.g. `(Acetyl)ESKS(Phospho)SPRPTAEK`)
-/// into ProForma UNIMOD notation (e.g. `[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK`), matching
-/// `onsite.idparquet.pyopenms_to_unimod_notation`.
 pub fn openms_to_unimod_notation(seq_str: &str) -> String {
-    if let Ok(pf) = Peptidoform::from_openms(seq_str) {
-        return pf.to_proforma_unimod();
-    }
-    if let Ok(pf) = Peptidoform::parse(seq_str) {
-        return pf.to_proforma_unimod();
-    }
-    seq_str.to_string()
+    Peptidoform::from_openms(seq_str)
+        .or_else(|_| Peptidoform::parse(seq_str))
+        .map_or_else(|_| seq_str.to_string(), |pf| pf.to_proforma_unimod())
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
-//! Statistical primitives: binomial tail probabilities, log-gamma, and regularized incomplete beta.
+//! Statistical primitives: binomial tail probabilities, log-gamma, and combinations.
 
-/// Log-gamma function (Lanczos approximation, accurate to ~1e-15).
 pub fn ln_gamma(z: f64) -> f64 {
     const COEFFS: [f64; 9] = [
         0.999_999_999_999_809_9,
@@ -30,7 +29,6 @@ pub fn ln_gamma(z: f64) -> f64 {
     }
 }
 
-/// Regularized incomplete beta function I_x(a, b) via Lentz's continued fraction.
 pub fn reg_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
     if !x.is_finite() || !a.is_finite() || !b.is_finite() || x <= 0.0 {
         return 0.0;
@@ -100,8 +98,6 @@ fn betacf(x: f64, a: f64, b: f64) -> f64 {
     h
 }
 
-/// Cumulative binomial upper tail `P(X >= k)` for `X ~ Binomial(n, p)`.
-/// Equivalent to `scipy.stats.binom.sf(k - 1, n, p)` and `AScore.computeCumulativeScore_(n, k, p)`.
 pub fn binomial_p_ge(n: usize, k: usize, p: f64) -> f64 {
     if k == 0 {
         return 1.0;
@@ -118,7 +114,6 @@ pub fn binomial_p_ge(n: usize, k: usize, p: f64) -> f64 {
     reg_incomplete_beta(p, k as f64, (n - k + 1) as f64).clamp(0.0, 1.0)
 }
 
-/// Survival function `P(X > k) = P(X >= k + 1)` matching `scipy.stats.binom.sf(k, n, p)`.
 pub fn binomial_sf(k: i64, n: usize, p: f64) -> f64 {
     if k < 0 {
         return 1.0;
@@ -130,7 +125,6 @@ pub fn binomial_sf(k: i64, n: usize, p: f64) -> f64 {
     binomial_p_ge(n, ku + 1, p)
 }
 
-/// Exact integer binomial coefficient `C(n, k)` saturated at `u64::MAX`.
 pub fn binomial_coeff_u64(n: usize, k: usize) -> u64 {
     if k > n {
         return 0;
@@ -146,8 +140,6 @@ pub fn binomial_coeff_u64(n: usize, k: usize) -> u64 {
     acc as u64
 }
 
-/// Stream every `k`-combination of `items` in lexicographic order (matching `itertools.combinations`)
-/// using O(k) memory and zero heap allocations per combination.
 pub fn for_each_combination<F>(items: &[usize], k: usize, mut visit: F)
 where
     F: FnMut(&[usize]),
@@ -183,54 +175,24 @@ where
     }
 }
 
-/// Generate all `k`-combinations of `items` in lexicographic order (matching `itertools.combinations`),
-/// returning `None` if the number of combinations exceeds `max_permutations` (when `max_permutations > 0`).
 pub fn combinations_bounded(
     items: &[usize],
     k: usize,
     max_permutations: usize,
 ) -> Option<Vec<Vec<usize>>> {
-    if k == 0 {
-        return Some(vec![Vec::new()]);
-    }
-    let n = items.len();
-    if k > n {
-        return Some(Vec::new());
-    }
     const UNBOUNDED_SAFETY_CAP: usize = 1_000_000;
-    let effective_limit = if max_permutations > 0 {
+    let limit = if max_permutations > 0 {
         max_permutations
     } else {
         UNBOUNDED_SAFETY_CAP
     };
-    let est = binomial_coeff_u64(n, k);
-    if est > effective_limit as u64 {
+    let est = binomial_coeff_u64(items.len(), k);
+    if est > limit as u64 {
         return None;
     }
-    let cap = (est as usize).min(65_536);
-    let mut out = Vec::with_capacity(cap);
-    let mut indices: Vec<usize> = (0..k).collect();
-
-    loop {
-        out.push(indices.iter().map(|&i| items[i]).collect());
-        if out.len() > effective_limit {
-            return None;
-        }
-        let mut pos = k;
-        while pos > 0 {
-            pos -= 1;
-            if indices[pos] != pos + n - k {
-                indices[pos] += 1;
-                for j in (pos + 1)..k {
-                    indices[j] = indices[j - 1] + 1;
-                }
-                break;
-            }
-            if pos == 0 {
-                return Some(out);
-            }
-        }
-    }
+    let mut out = Vec::with_capacity((est as usize).min(65_536));
+    for_each_combination(items, k, |combo| out.push(combo.to_vec()));
+    Some(out)
 }
 
 #[cfg(test)]

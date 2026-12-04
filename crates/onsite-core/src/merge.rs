@@ -1,7 +1,4 @@
-//! Merge results from AScore, PhosphoRS, and LucXor into a combined `onsite all` output.
-//!
-//! Matches `onsite/onsitec.py::merge_algorithm_results` without writing intermediate files,
-//! while avoiding cross-run / chimeric spectrum collisions and preserving exact `MetaValue` types.
+//! Merge AScore, PhosphoRS, and LucXor results for `onsite all`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,8 +16,6 @@ pub struct MergeStats {
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 enum PsmJoinKey {
-    /// Full composite key when `spectrum_reference` is present, preventing cross-run and
-    /// chimeric collisions across multi-run datasets.
     Composite {
         run_id: String,
         ref_file: String,
@@ -28,7 +23,6 @@ enum PsmJoinKey {
         pid_idx: i32,
         hit_idx: i32,
     },
-    /// Fallback when `spectrum_reference` is empty (e.g., synthetic or minimal XML files).
     ByPosition {
         run_id: String,
         pid_idx: i32,
@@ -57,8 +51,6 @@ fn make_join_key(p: &PsmRecord, pos: usize) -> PsmJoinKey {
     }
 }
 
-/// Merge AScore, PhosphoRS, and LucXor PSM slices using LucXor as the primary localization
-/// while attaching all three tools' scores and localized sequences.
 pub fn merge_algorithm_results(
     original_psms: &[PsmRecord],
     ascore_psms: &[PsmRecord],
@@ -117,30 +109,19 @@ pub fn merge_algorithm_results(
             run_ok && file_ok && pid_ok
         };
 
-        let a_opt = a_map
-            .get(&key)
-            .copied()
-            .map(|i| &ascore_psms[i])
-            .or_else(|| {
-                a_loose
+        let find_idx = |exact: &HashMap<PsmJoinKey, usize>,
+                        loose: &HashMap<(String, i32), Option<usize>>,
+                        slice: &[PsmRecord]| {
+            exact.get(&key).copied().or_else(|| {
+                loose
                     .get(&loose_key)
                     .copied()
                     .flatten()
-                    .map(|i| &ascore_psms[i])
-                    .filter(|c| loose_compatible(c))
-            });
-        let p_opt = p_map
-            .get(&key)
-            .copied()
-            .map(|i| &phosphors_psms[i])
-            .or_else(|| {
-                p_loose
-                    .get(&loose_key)
-                    .copied()
-                    .flatten()
-                    .map(|i| &phosphors_psms[i])
-                    .filter(|c| loose_compatible(c))
-            });
+                    .filter(|&i| loose_compatible(&slice[i]))
+            })
+        };
+        let a_opt = find_idx(&a_map, &a_loose, ascore_psms).map(|i| &ascore_psms[i]);
+        let p_opt = find_idx(&p_map, &p_loose, phosphors_psms).map(|i| &phosphors_psms[i]);
 
         let mut merged = l_rec.clone();
         merged.score_type = "onsite_combined_score".to_string();

@@ -440,25 +440,13 @@ pub(crate) fn parse_mod_tag(
         }
     }
 
-    if let Some((base, _)) = body.split_once(" (") {
-        if base == "Phospho" {
-            let mut m = Modification::phospho();
-            m.localization = localization;
-            return Ok(m);
-        }
-        if base == "PhosphoDecoy" {
-            let mut m = Modification::phospho_decoy();
-            m.localization = localization;
-            return Ok(m);
-        }
-    }
-    if body == "Phospho" {
-        let mut m = Modification::phospho();
-        m.localization = localization;
-        return Ok(m);
-    }
-    if body == "PhosphoDecoy" {
-        let mut m = Modification::phospho_decoy();
+    let base = body.split_once(" (").map_or(body, |(b, _)| b);
+    if matches!(base, "Phospho" | "PhosphoDecoy") {
+        let mut m = if base == "Phospho" {
+            Modification::phospho()
+        } else {
+            Modification::phospho_decoy()
+        };
         m.localization = localization;
         return Ok(m);
     }
@@ -674,6 +662,24 @@ fn parse_leading_bracket_blocks(
     Ok((i, unlocalized, nterm))
 }
 
+fn read_delim_mods(
+    chars: &[char],
+    i: &mut usize,
+    end: usize,
+    open: char,
+    close: char,
+    origin: Option<char>,
+    out: &mut Vec<Modification>,
+) -> Result<(), ChemistryError> {
+    while *i < end && chars[*i] == open {
+        let c_idx = find_matching_delim(chars, *i, open, close)?;
+        let tag: String = chars[*i + 1..c_idx].iter().collect();
+        out.push(parse_mod_tag(&tag, origin)?);
+        *i = c_idx + 1;
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -693,12 +699,7 @@ pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError>
     }
 
     let mut labile_mods = Vec::new();
-    while i < n && chars[i] == '{' {
-        let close = find_matching_delim(&chars, i, '{', '}')?;
-        let inner: String = chars[i + 1..close].iter().collect();
-        labile_mods.push(parse_mod_tag(&inner, None)?);
-        i = close + 1;
-    }
+    read_delim_mods(&chars, &mut i, n, '{', '}', None, &mut labile_mods)?;
 
     let (next_i, mut unlocalized_mods, nterm_mods) =
         parse_leading_bracket_blocks(&chars, i, trimmed)?;
@@ -717,12 +718,7 @@ pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError>
                 )));
             }
             i += 1;
-            while i < n && chars[i] == '[' {
-                let close = find_matching_delim(&chars, i, '[', ']')?;
-                let tag: String = chars[i + 1..close].iter().collect();
-                cterm_mods.push(parse_mod_tag(&tag, None)?);
-                i = close + 1;
-            }
+            read_delim_mods(&chars, &mut i, n, '[', ']', None, &mut cterm_mods)?;
             if i != n {
                 return Err(ChemistryError::InvalidSyntax(format!(
                     "C-terminal modification must appear at end of '{trimmed}'"
@@ -732,10 +728,7 @@ pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError>
         }
         if c == '(' {
             let close = find_matching_delim(&chars, i, '(', ')')?;
-            let mut k = i + 1;
-            if k < close && chars[k] == '?' {
-                k += 1;
-            }
+            let mut k = i + 1 + usize::from(i + 1 < close && chars[i + 1] == '?');
             while k < close {
                 let rc = chars[k];
                 if !rc.is_ascii_alphabetic() {
@@ -747,21 +740,19 @@ pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError>
                 residues.push(aa);
                 let mut mods_here = Vec::new();
                 k += 1;
-                while k < close && chars[k] == '[' {
-                    let mc = find_matching_delim(&chars, k, '[', ']')?;
-                    let tag: String = chars[k + 1..mc].iter().collect();
-                    mods_here.push(parse_mod_tag(&tag, Some(aa as char))?);
-                    k = mc + 1;
-                }
+                read_delim_mods(
+                    &chars,
+                    &mut k,
+                    close,
+                    '[',
+                    ']',
+                    Some(aa as char),
+                    &mut mods_here,
+                )?;
                 residue_mods.push(mods_here);
             }
             i = close + 1;
-            while i < n && chars[i] == '[' {
-                let mc = find_matching_delim(&chars, i, '[', ']')?;
-                let tag: String = chars[i + 1..mc].iter().collect();
-                unlocalized_mods.push(parse_mod_tag(&tag, None)?);
-                i = mc + 1;
-            }
+            read_delim_mods(&chars, &mut i, n, '[', ']', None, &mut unlocalized_mods)?;
             continue;
         }
         if c.is_ascii_alphabetic() {
@@ -769,12 +760,15 @@ pub(crate) fn parse_proforma(input: &str) -> Result<Peptidoform, ChemistryError>
             residues.push(aa);
             let mut mods_here = Vec::new();
             i += 1;
-            while i < n && chars[i] == '[' {
-                let close = find_matching_delim(&chars, i, '[', ']')?;
-                let tag: String = chars[i + 1..close].iter().collect();
-                mods_here.push(parse_mod_tag(&tag, Some(aa as char))?);
-                i = close + 1;
-            }
+            read_delim_mods(
+                &chars,
+                &mut i,
+                n,
+                '[',
+                ']',
+                Some(aa as char),
+                &mut mods_here,
+            )?;
             residue_mods.push(mods_here);
         } else {
             return Err(ChemistryError::InvalidSyntax(format!(
@@ -804,78 +798,45 @@ pub(crate) fn parse_openms(input: &str) -> Result<Peptidoform, ChemistryError> {
     if s.is_empty() {
         return Err(ChemistryError::EmptySequence);
     }
-
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
-    let mut i = 0usize;
+    let mut i = usize::from(!chars.is_empty() && chars[0] == '.');
     let mut nterm_mods = Vec::new();
     let mut cterm_mods = Vec::new();
     let mut residues = Vec::with_capacity(n);
     let mut residue_mods: Vec<Vec<Modification>> = Vec::with_capacity(n);
 
-    if i < n && chars[i] == '.' {
-        i += 1;
-    }
-    while i < n && chars[i] == '(' {
-        let close = find_matching_delim(&chars, i, '(', ')')?;
-        let tag: String = chars[i + 1..close].iter().collect();
-        nterm_mods.push(parse_mod_tag(&tag, None)?);
-        i = close + 1;
-    }
+    read_delim_mods(&chars, &mut i, n, '(', ')', None, &mut nterm_mods)?;
     if !nterm_mods.is_empty() && i < n && chars[i] == '-' {
         i += 1;
     }
 
     while i < n {
         let c = chars[i];
-        if c == '.' {
+        if (c == '.' || c == '-') && i + 1 < n && chars[i + 1] == '(' {
             i += 1;
-            if i < n && chars[i] == '(' {
-                while i < n && chars[i] == '(' {
-                    let close = find_matching_delim(&chars, i, '(', ')')?;
-                    let tag: String = chars[i + 1..close].iter().collect();
-                    cterm_mods.push(parse_mod_tag(&tag, None)?);
-                    i = close + 1;
-                }
-                if i != n {
-                    return Err(ChemistryError::InvalidSyntax(format!(
-                        "C-terminal modification must appear at end of '{input}'"
-                    )));
-                }
-            } else {
-                return Err(ChemistryError::InvalidSyntax(format!(
-                    "unexpected '.' at pos {} in '{input}'",
-                    i - 1
-                )));
-            }
-            continue;
-        }
-        if c == '-' && i + 1 < n && chars[i + 1] == '(' {
-            i += 1;
-            while i < n && chars[i] == '(' {
-                let close = find_matching_delim(&chars, i, '(', ')')?;
-                let tag: String = chars[i + 1..close].iter().collect();
-                cterm_mods.push(parse_mod_tag(&tag, None)?);
-                i = close + 1;
-            }
+            read_delim_mods(&chars, &mut i, n, '(', ')', None, &mut cterm_mods)?;
             if i != n {
                 return Err(ChemistryError::InvalidSyntax(format!(
                     "C-terminal modification must appear at end of '{input}'"
                 )));
             }
-            continue;
+            break;
         }
         if c.is_ascii_alphabetic() {
             let aa = c.to_ascii_uppercase() as u8;
             residues.push(aa);
             let mut mods_here = Vec::new();
             i += 1;
-            while i < n && chars[i] == '(' {
-                let close = find_matching_delim(&chars, i, '(', ')')?;
-                let tag: String = chars[i + 1..close].iter().collect();
-                mods_here.push(parse_mod_tag(&tag, Some(aa as char))?);
-                i = close + 1;
-            }
+            read_delim_mods(
+                &chars,
+                &mut i,
+                n,
+                '(',
+                ')',
+                Some(aa as char),
+                &mut mods_here,
+            )?;
             residue_mods.push(mods_here);
         } else {
             return Err(ChemistryError::InvalidSyntax(format!(

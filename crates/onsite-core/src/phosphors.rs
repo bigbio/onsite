@@ -1,8 +1,4 @@
 //! PhosphoRS phosphorylation site localization algorithm [cite:taus2011_phosphors].
-//!
-//! Matches `onsite/phosphors/phosphors.py` and `onsite/phosphors/cli.py` (compomics-style
-//! peak filtering, per-window dynamic peak-depth optimization, charge-validated theoretical
-//! spectrum generation, decimal-floored random-match probability `p`, and per-site deltas).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -55,81 +51,61 @@ pub struct IsomerScore {
 
 #[derive(Debug, Clone)]
 pub struct PhosphoRSResult {
-    /// 0-based site index -> probability in percentage `[0.0, 100.0]`.
     pub site_probs_0based: BTreeMap<usize, f64>,
-    /// 1-based site index -> peptide-score delta (`best_with - best_without`).
     pub site_deltas_1based: BTreeMap<usize, f64>,
     pub isomers: Vec<IsomerScore>,
     pub best_sequence: PeptideSequence,
     pub best_big_p: f64,
 }
 
-/// Decimal-string floor matching compomics `Util.floorDouble` / Python
-/// `Decimal(repr(value)).quantize(10**-n_decimals, ROUND_FLOOR)`.
 pub fn floor_double_decimal(value: f64, n_decimals: i32) -> f64 {
     if n_decimals <= 0 {
         return value.floor();
     }
-    if !value.is_finite() {
+    if !value.is_finite() || value == 0.0 {
         return value;
     }
-    if value == 0.0 {
-        return 0.0;
-    }
-
     let raw = format!("{value}");
-    let neg = raw.starts_with('-');
-    let body = if neg { &raw[1..] } else { raw.as_str() };
-
-    let (mant, exp): (&str, i32) = if let Some((m, e)) = body.split_once(['e', 'E']) {
-        (m, e.parse().unwrap_or(0))
-    } else {
-        (body, 0)
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw.as_str()),
     };
+    let (mant, exp): (&str, i32) = body
+        .split_once(['e', 'E'])
+        .map_or((body, 0), |(m, e)| (m, e.parse().unwrap_or(0)));
 
     let mut digits = Vec::with_capacity(mant.len());
-    let mut frac_len = 0i32;
-    let mut seen_dot = false;
+    let (mut frac_len, mut seen_dot) = (0i32, false);
     for b in mant.bytes() {
         if b == b'.' {
             seen_dot = true;
         } else if b.is_ascii_digit() {
             digits.push(b);
-            if seen_dot {
-                frac_len += 1;
-            }
+            frac_len += i32::from(seen_dot);
         }
     }
-    let scale = exp - frac_len; // position of last digit relative to 10^0
-    let target_scale = -n_decimals; // we want multiples of 10^(-n_decimals)
-
+    let scale = exp - frac_len;
+    let target_scale = -n_decimals;
     if scale >= target_scale {
         return value;
     }
 
     let drop = (target_scale - scale) as usize;
-    let had_nonzero_dropped = if drop >= digits.len() {
-        digits.iter().any(|&d| d != b'0')
-    } else {
-        digits[digits.len() - drop..].iter().any(|&d| d != b'0')
-    };
-
-    let mut kept: Vec<u8> = if drop >= digits.len() {
+    let keep_len = digits.len().saturating_sub(drop);
+    let had_nonzero = digits[keep_len..].iter().any(|&d| d != b'0');
+    let mut kept = if keep_len == 0 {
         vec![b'0']
     } else {
-        digits[..digits.len() - drop].to_vec()
+        digits[..keep_len].to_vec()
     };
 
-    if neg && had_nonzero_dropped {
+    if neg && had_nonzero {
         let mut carry = 1u8;
         for d in kept.iter_mut().rev() {
             let sum = (*d - b'0') + carry;
-            if sum >= 10 {
-                *d = b'0' + (sum - 10);
-                carry = 1;
-            } else {
-                *d = b'0' + sum;
-                carry = 0;
+            *d = b'0' + sum % 10;
+            carry = sum / 10;
+            if carry == 0 {
                 break;
             }
         }
@@ -137,93 +113,57 @@ pub fn floor_double_decimal(value: f64, n_decimals: i32) -> f64 {
             kept.insert(0, b'1');
         }
     }
-
     let kept_str = String::from_utf8(kept).unwrap_or_default();
-    let reconstructed = if neg {
-        format!("-{kept_str}e{target_scale}")
-    } else {
-        format!("{kept_str}e{target_scale}")
-    };
-    reconstructed.parse::<f64>().unwrap_or(value)
+    let sign = if neg { "-" } else { "" };
+    format!("{sign}{kept_str}e{target_scale}")
+        .parse::<f64>()
+        .unwrap_or(value)
 }
 
-/// PhosphoRS `getp_style` random single-ion match probability `p`.
 pub fn getp_style(n_peaks: usize, w_mz: f64, tol_da: f64) -> f64 {
-    if w_mz == 0.0 || n_peaks <= 1 {
+    if w_mz <= 0.0 || n_peaks <= 1 || tol_da <= 0.0 {
         return 1.0;
     }
-    let d_over_w = if w_mz > 0.0 { tol_da / w_mz } else { 1.0 };
-    if d_over_w <= 0.0 {
-        return 1.0;
-    }
-    let d_over_w_log = -d_over_w.log10();
-    let n_decimals = (d_over_w_log as i32) + 1;
-    let mut p = tol_da * (n_peaks as f64) / w_mz;
-    if p > 1.0 {
-        p = 1.0;
-    }
-    p = floor_double_decimal(p, n_decimals);
-    p.clamp(0.0, 1.0)
+    let n_decimals = (-(tol_da / w_mz).log10() as i32) + 1;
+    let p = (tol_da * (n_peaks as f64) / w_mz).min(1.0);
+    floor_double_decimal(p, n_decimals).clamp(0.0, 1.0)
 }
 
-/// Exact descending cumulative probability `P(X >= k)` for `X ~ Binomial(n, p)`.
-///
-/// Sums the full exact binomial tail rather than truncating terms with `log_term < -50`
-/// (as `onsite/phosphors/phosphors.py::binomial_tail_probability` does); differences are
-/// ~1e-9 at 0.05 Da and up to ~0.025% in site probability at 0.5 Da without changing
-/// localization calls.
 pub fn phosphors_binomial_tail(k: usize, n: usize, p: f64) -> f64 {
     if k == 0 {
-        return 1.0;
+        1.0
+    } else if k > n || p <= 0.0 {
+        0.0
+    } else if p >= 1.0 {
+        1.0
+    } else {
+        binomial_p_ge(n, k, p)
     }
-    if k > n {
-        return 0.0;
-    }
-    if p <= 0.0 {
-        return 0.0;
-    }
-    if p >= 1.0 {
-        return 1.0;
-    }
-    binomial_p_ge(n, k, p)
 }
 
-/// Count unique theoretical ions (merging indistinguishable ions within `tol`)
-/// and consume-once matches against ascending `exp_mz_sorted`.
 pub fn count_matched_ions(
     theo_mz_sorted: &[f64],
     exp_mz_sorted: &[f64],
     fragment_tolerance: f64,
     fragment_method_ppm: bool,
 ) -> (usize, usize) {
-    let mut theo_unique: Vec<f64> = Vec::with_capacity(theo_mz_sorted.len());
-    if fragment_method_ppm {
-        for &mz in theo_mz_sorted {
-            let t = mz * fragment_tolerance / 1_000_000.0;
-            if theo_unique.last().is_none_or(|&prev| (mz - prev) > t) {
-                theo_unique.push(mz);
-            }
-        }
-    } else {
-        for &mz in theo_mz_sorted {
-            if theo_unique
-                .last()
-                .is_none_or(|&prev| (mz - prev) > fragment_tolerance)
-            {
-                theo_unique.push(mz);
-            }
-        }
-    }
-
-    let mut k = 0usize;
-    let mut ri = 0usize;
-    let m = exp_mz_sorted.len();
-    for &mz in &theo_unique {
-        let t = if fragment_method_ppm {
+    let tol_at = |mz: f64| {
+        if fragment_method_ppm {
             mz * fragment_tolerance / 1_000_000.0
         } else {
             fragment_tolerance
-        };
+        }
+    };
+    let mut theo_unique: Vec<f64> = Vec::with_capacity(theo_mz_sorted.len());
+    for &mz in theo_mz_sorted {
+        let t = tol_at(mz);
+        if theo_unique.last().is_none_or(|&prev| (mz - prev) > t) {
+            theo_unique.push(mz);
+        }
+    }
+    let (mut k, mut ri, m) = (0usize, 0usize, exp_mz_sorted.len());
+    for &mz in &theo_unique {
+        let t = tol_at(mz);
         while ri < m && exp_mz_sorted[ri] < mz - t {
             ri += 1;
         }
@@ -235,7 +175,6 @@ pub fn count_matched_ions(
     (theo_unique.len(), k)
 }
 
-/// Pre-filter spectrum (matching `phosphors.py::filter_spectrum_for_phosphors`).
 fn filter_spectrum_for_phosphors(
     peaks: &[Peak],
     fragment_tolerance: f64,
@@ -495,11 +434,7 @@ fn finalize_depth_windows(sorted: Vec<Peak>, windows: &[DepthWindowState]) -> Ve
             } else {
                 (r1, r1 - r2, r1 - r3, r1 - r4)
             };
-            let better = match best_crit {
-                None => true,
-                Some(bc) => tuple_gt(crit, bc),
-            };
-            if better {
+            if best_crit.is_none_or(|bc| crit > bc) {
                 best_crit = Some(crit);
                 best_depth = d_idx + 1;
             }
@@ -521,25 +456,10 @@ fn finalize_depth_windows(sorted: Vec<Peak>, windows: &[DepthWindowState]) -> Ve
     sorted
         .into_iter()
         .enumerate()
-        .filter_map(|(i, p)| if keep_mask[i] { Some(p) } else { None })
+        .filter_map(|(i, p)| keep_mask[i].then_some(p))
         .collect()
 }
 
-#[inline]
-fn tuple_gt(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
-    if a.0 != b.0 {
-        return a.0 > b.0;
-    }
-    if a.1 != b.1 {
-        return a.1 > b.1;
-    }
-    if a.2 != b.2 {
-        return a.2 > b.2;
-    }
-    a.3 > b.3
-}
-
-/// Compute 1-based per-site peptide-score deltas matching `phosphors.py::site_deltas_from_isomers`.
 pub fn site_deltas_from_isomers(isomers: &[IsomerScore]) -> BTreeMap<usize, f64> {
     let mut out = BTreeMap::new();
     if isomers.is_empty() {
@@ -581,8 +501,6 @@ pub fn site_deltas_from_isomers(isomers: &[IsomerScore]) -> BTreeMap<usize, f64>
     out
 }
 
-/// Check if sequence carries an explicit Phospho/PhosphoDecoy on S/T/Y/A
-/// (matches `phosphors/cli.py::_has_localizable_phospho`).
 pub fn has_localizable_phospho(seq: &PeptideSequence) -> bool {
     for (i, &aa) in seq.residues.iter().enumerate() {
         if matches!(aa.to_ascii_uppercase(), b'S' | b'T' | b'Y' | b'A')
@@ -597,7 +515,6 @@ pub fn has_localizable_phospho(seq: &PeptideSequence) -> bool {
     false
 }
 
-/// Run PhosphoRS localization for a single peptide sequence and MS2 spectrum.
 pub fn compute_phosphors(
     seq: &PeptideSequence,
     spectrum: &Spectrum,
@@ -847,11 +764,10 @@ fn compute_phosphors_inner(
     }
     filtered.sort_by(|a, b| a.mz.total_cmp(&b.mz));
 
-    let prec_z_depth = match spectrum.precursor_charge {
-        Some(z) if z > 0 => z.min(20),
-        _ => 2,
-    };
-    let prec_z_final = prec_z_depth;
+    let prec_z_depth = spectrum
+        .precursor_charge
+        .filter(|&z| z > 0)
+        .map_or(2, |z| z.min(20));
 
     let use_cache = n_combos <= SMALL_COMBO_CACHE_LIMIT;
     let mut cached_combos: Vec<Vec<usize>> = if use_cache {
@@ -912,44 +828,34 @@ fn compute_phosphors_inner(
     let keep_raw = collect_isomers && n_combos <= MAX_MATERIALIZED_ISOMERS;
     let mut accum = StreamingScoreAccum::new(potential_sites.clone(), keep_raw, n_combos as usize);
 
-    if use_cache && !cached_mzs.is_empty() && prec_z_final == prec_z_depth {
+    let mut score_theo = |sites: &[usize], theo: &[f64]| {
+        if theo.is_empty() {
+            return;
+        }
+        let (n_exp, k_match) = count_matched_ions(
+            theo,
+            &red_mz,
+            config.fragment_tolerance,
+            config.fragment_method_ppm,
+        );
+        let big_p = phosphors_binomial_tail(k_match, n_exp.max(1), p_calc);
+        let safe_big_p = if big_p.is_finite() { big_p } else { 1.0 };
+        accum.push(sites, safe_big_p, -(safe_big_p.max(1e-323)).ln());
+    };
+    if use_cache && !cached_mzs.is_empty() {
         for (sites, theo) in cached_combos.iter().zip(cached_mzs.iter()) {
-            if theo.is_empty() {
-                continue;
-            }
-            let (n_exp, k_match) = count_matched_ions(
-                theo,
-                &red_mz,
-                config.fragment_tolerance,
-                config.fragment_method_ppm,
-            );
-            let big_p = phosphors_binomial_tail(k_match, n_exp.max(1), p_calc);
-            let safe_big_p = if big_p.is_finite() { big_p } else { 1.0 };
-            let log_p_inv = -(safe_big_p.max(1e-323)).ln();
-            accum.push(sites, safe_big_p, log_p_inv);
+            score_theo(sites, theo);
         }
     } else {
         for_each_combination(&potential_sites, num_mods, |sites| {
             backbone.fill_phosphors_mz(
                 sites,
-                prec_z_final,
+                prec_z_depth,
                 config.add_neutral_losses,
                 MOD_LOSS_MATCH_TOL_DA,
                 &mut mz_buf,
             );
-            if mz_buf.is_empty() {
-                return;
-            }
-            let (n_exp, k_match) = count_matched_ions(
-                &mz_buf,
-                &red_mz,
-                config.fragment_tolerance,
-                config.fragment_method_ppm,
-            );
-            let big_p = phosphors_binomial_tail(k_match, n_exp.max(1), p_calc);
-            let safe_big_p = if big_p.is_finite() { big_p } else { 1.0 };
-            let log_p_inv = -(safe_big_p.max(1e-323)).ln();
-            accum.push(sites, safe_big_p, log_p_inv);
+            score_theo(sites, &mz_buf);
         });
     }
 
@@ -973,32 +879,20 @@ fn restore_terminal_mods(orig: &PeptideSequence, target: &mut PeptideSequence) {
 
 fn build_unambiguous_phosphors_result(
     orig: &PeptideSequence,
-    mut iso: PeptideSequence,
+    base_no_phospho: PeptideSequence,
     potential_sites: Vec<usize>,
     add_decoys: bool,
 ) -> PhosphoRSResult {
-    let mut probs = BTreeMap::new();
-    for &idx in &potential_sites {
-        probs.insert(idx, 100.0);
-        let aa = iso.residues[idx].to_ascii_uppercase();
-        iso.add_residue_mod(
-            idx,
-            if aa == b'A' && add_decoys {
-                Modification::phospho_decoy()
-            } else {
-                Modification::phospho()
-            },
-        );
-    }
+    let probs: BTreeMap<usize, f64> = potential_sites.iter().map(|&idx| (idx, 100.0)).collect();
+    let iso = build_isomer_sequence(&base_no_phospho, &potential_sites, add_decoys);
     let openms_str = iso.to_openms_string();
-    let isomer = IsomerScore {
+    let isomers = vec![IsomerScore {
         sequence: iso.clone(),
         openms_string: openms_str,
         sites_0based: potential_sites,
         big_p: 0.0,
         probability: 1.0,
-    };
-    let isomers = vec![isomer];
+    }];
     let deltas = site_deltas_from_isomers(&isomers);
     let mut best_seq = iso;
     restore_terminal_mods(orig, &mut best_seq);
@@ -1030,7 +924,6 @@ pub struct PhosphoRSRunStats {
     pub errors: usize,
 }
 
-/// Run PhosphoRS in parallel, mutating `psms` in place to avoid cloning large `PsmRecord` batches.
 pub fn run_phosphors_batch_in_place<'a, F>(
     psms: &mut [PsmRecord],
     lookup_spectrum: F,
@@ -1042,20 +935,19 @@ where
     let empty_metas = |seq_str: String| -> Vec<MetaValue> {
         vec![
             MetaValue::string("search_engine_sequence", seq_str),
-            MetaValue {
-                name: "regular_phospho_count".to_string(),
-                value: "0".to_string(),
-                value_type: "int".to_string(),
-            },
-            MetaValue {
-                name: "phospho_decoy_count".to_string(),
-                value: "0".to_string(),
-                value_type: "int".to_string(),
-            },
+            MetaValue::int("regular_phospho_count", 0),
+            MetaValue::int("phospho_decoy_count", 0),
             MetaValue::double("PhosphoRS_pep_score", -1.0),
             MetaValue::string("PhosphoRS_site_probs", "{}"),
             MetaValue::string("PhosphoRS_site_delta", "{}"),
         ]
+    };
+
+    let set_unscored = |psm: &mut PsmRecord, orig_openms: String| {
+        psm.score = -1.0;
+        psm.score_type = "PhosphoRSScore".to_string();
+        psm.higher_score_better = false;
+        psm.replace_managed_metas(PHOSPHORS_MANAGED_METAS, empty_metas(orig_openms));
     };
 
     let flags: Vec<(bool, bool, bool)> = psms
@@ -1064,41 +956,25 @@ where
             let seq = match PeptideSequence::parse(&psm.peptidoform) {
                 Ok(s) => s,
                 Err(err) => {
-                    log::warn!(
-                        target: "phosphors",
-                        "failed to parse peptidoform '{}': {err}",
-                        psm.peptidoform
-                    );
+                    log::warn!(target: "phosphors", "failed to parse peptidoform '{}': {err}", psm.peptidoform);
                     return (false, false, true);
                 }
             };
             if let Err(err) = seq.validate_modifications() {
-                log::warn!(
-                    target: "phosphors",
-                    "skipping PSM '{}' with unresolved modification: {err}",
-                    psm.peptidoform
-                );
+                log::warn!(target: "phosphors", "skipping PSM '{}' with unresolved modification: {err}", psm.peptidoform);
                 return (false, false, true);
             }
             let orig_openms = seq.to_openms_string();
 
             if !has_localizable_phospho(&seq) {
-                psm.score = -1.0;
-                psm.score_type = "PhosphoRSScore".to_string();
-                psm.higher_score_better = false;
-                psm.replace_managed_metas(PHOSPHORS_MANAGED_METAS, empty_metas(orig_openms));
+                set_unscored(psm, orig_openms);
                 return (false, false, false);
             }
-
             let Some(spec) = lookup_spectrum(psm) else {
                 return (false, false, true);
             };
-
             let Some(res) = compute_phosphors_inner(&seq, spec, config, false) else {
-                psm.score = -1.0;
-                psm.score_type = "PhosphoRSScore".to_string();
-                psm.higher_score_better = false;
-                psm.replace_managed_metas(PHOSPHORS_MANAGED_METAS, empty_metas(orig_openms));
+                set_unscored(psm, orig_openms);
                 return (false, false, false);
             };
 
@@ -1156,7 +1032,6 @@ where
     stats
 }
 
-/// Run PhosphoRS in parallel over a slice of PSMs.
 pub fn run_phosphors_batch<'a, F>(
     psms: &[PsmRecord],
     lookup_spectrum: F,

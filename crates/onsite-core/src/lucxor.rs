@@ -1,7 +1,4 @@
-//! LucXor (LuciPHOr2) two-stage PTM site localization with CID/HCD models and FLR estimation
-//! [cite:fermin2013_luciphor] [cite:fermin2015_luciphor2].
-//!
-//! Matches `onsite/lucxor/` (`cli.py`, `models.py`, `psm.py`, `peptide.py`, `flr.py`).
+//! LucXor (LuciPHOr2) two-stage PTM site localization [cite:fermin2013_luciphor] [cite:fermin2015_luciphor2].
 
 pub mod config;
 pub mod flr;
@@ -66,7 +63,6 @@ struct Round1Outcome {
     site_scores: BTreeMap<usize, f64>,
 }
 
-/// Detect score type, direction, and per-PSM normalized score matching `lucxor/cli.py:348-437`.
 fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
     let has_pep = psms
         .iter()
@@ -341,7 +337,6 @@ fn apply_lucxor_output_in_place(
     (relocated, false)
 }
 
-/// Run the full two-stage LucXor pipeline over all PSMs in parallel, mutating `psms` in place.
 pub fn run_lucxor_batch_in_place<'a, F>(
     psms: &mut [PsmRecord],
     lookup_spectrum: F,
@@ -471,7 +466,6 @@ where
     Ok(stats)
 }
 
-/// Run the full two-stage LucXor pipeline over all PSMs in parallel.
 pub fn run_lucxor_batch<'a, F>(
     psms: &[PsmRecord],
     lookup_spectrum: F,

@@ -9,7 +9,6 @@ use crate::lucxor::config::{FragmentMethod, LucXorConfig, SimpleRng, TINY_NUM};
 use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
 use crate::spectrum::fill_lucxor_training_ions;
 
-/// `1 / sqrt(2 * pi)` Gaussian normalization constant.
 const NORMAL_CONSTANT: f64 = 0.3989422804014327;
 const CID_ADJUST: f64 = 16.0 / 25.0;
 const HCD_NTICK: usize = 2000;
@@ -18,7 +17,6 @@ const HCD_NTICK: usize = 2000;
 pub struct ModelPeak {
     pub norm_intensity: f64,
     pub mass_diff: f64,
-    /// `b'b'`, `b'y'`, or `b'n'` (unmatched noise).
     pub ion_type: u8,
 }
 
@@ -478,7 +476,6 @@ pub struct TrainingSample<'a> {
 }
 
 impl LucXorModel {
-    /// Train CID or HCD models per charge state (or a single global model when `disable_split_by_charge`).
     pub fn build(samples: &[TrainingSample<'_>], config: &LucXorConfig) -> Result<Self, String> {
         let max_z = config.max_charge_state.max(2);
         let valid_samples: Vec<&TrainingSample<'_>> = samples
@@ -634,8 +631,6 @@ fn fit_group_model(
     Some(model)
 }
 
-/// Match peaks for a single training PSM using OpenMS-compatible theoretical b/y+loss ions
-/// (`z in 1..charge`, `mz > min_mz`) with reusable thread-local scratch buffers and zero `String`s.
 fn collect_training_peaks(
     sample: &TrainingSample<'_>,
     config: &LucXorConfig,

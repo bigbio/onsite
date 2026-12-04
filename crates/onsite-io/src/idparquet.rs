@@ -1,10 +1,4 @@
-//! Native Arrow/Parquet reader and writer for OpenMS/QPX `idParquet` directories.
-//!
-//! Preserves the exact Arrow schema, metadata, and untouched columns of the input
-//! `psms.parquet` (matching `onsite/idparquet.py`), updating `peptidoform`,
-//! `psm_metavalues`, and `modifications` in-place while supporting `Utf8`/`LargeUtf8`/
-//! `Utf8View`, `List`/`LargeList`, `Int32`/`Int64`, `Float32`/`Float64`, reordered
-//! struct fields, extra QPX struct columns, and safe atomic in-place updates.
+//! Native Arrow/Parquet reader and writer for `idParquet` directories.
 
 mod codec;
 mod read;
@@ -123,7 +117,6 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Resolve an `.idparquet` directory path and its `psms.parquet` file path.
 pub fn resolve_idparquet_path<P: AsRef<Path>>(
     path: P,
 ) -> Result<(PathBuf, PathBuf), IdParquetError> {

@@ -1,12 +1,4 @@
-//! Unified decoy-amino-acid (pAla) global FLR estimator across AScore, PhosphoRS, and LucXor
-//! [cite:ramsbottom2022_ptm_flr].
-//!
-//! Computes exact decoy-amino-acid global FLR matching `onsite/decoy_flr.py`:
-//!
-//! ```text
-//! pX_FLR_n = min(1.0, (T_c / X_c) * cum_decoy / (n - cum_decoy))
-//! qval_n   = min_{m >= n} pX_FLR_m
-//! ```
+//! Unified decoy-amino-acid (pAla) global FLR estimator [cite:ramsbottom2022_ptm_flr].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -47,7 +39,6 @@ pub struct FlrCurve {
     pub qval: Vec<f64>,
 }
 
-/// Pure decoy-AA FLR curve calculation from sites sorted best-first.
 pub fn flr_curve(is_decoy_by_rank: &[bool], t_c: usize, x_c: usize) -> FlrCurve {
     let n = is_decoy_by_rank.len();
     if n == 0 {
@@ -109,16 +100,8 @@ pub fn flr_curve(is_decoy_by_rank: &[bool], t_c: usize, x_c: usize) -> FlrCurve 
     }
 }
 
-/// Deepest rank whose monotonized FLR <= `threshold`.
-/// Returns `(total_sites, target_sites, decoy_sites)`.
 pub fn sites_at_flr(curve: &FlrCurve, threshold: f64) -> (usize, usize, usize) {
-    let mut last_ok: Option<usize> = None;
-    for (i, &q) in curve.qval.iter().enumerate() {
-        if q <= threshold {
-            last_ok = Some(i);
-        }
-    }
-    match last_ok {
+    match curve.qval.iter().rposition(|&q| q <= threshold) {
         Some(i) => (curve.ranks[i], curve.cum_target[i], curve.cum_decoy[i]),
         None => (0, 0, 0),
     }
@@ -151,7 +134,6 @@ struct ExtractedPsm {
     pid_idx: i32,
     spectrum_ref: String,
     unmod_seq: String,
-    /// `(1-based pos, residue_byte, mod_name)`
     sites: Vec<(usize, u8, String)>,
     site_scores: HashMap<usize, f64>,
     is_ident_decoy: bool,
@@ -203,22 +185,18 @@ impl ExtractedPsm {
     }
 }
 
+fn refine_part(a: &str, b: &str) -> Option<String> {
+    if a.is_empty() {
+        Some(b.to_string())
+    } else if b.is_empty() || a == b {
+        Some(a.to_string())
+    } else {
+        None
+    }
+}
+
 fn refine_acq(acc: &AcqIdentity, cand: &AcqIdentity) -> Option<AcqIdentity> {
-    let run = if acc.0.is_empty() {
-        cand.0.clone()
-    } else if cand.0.is_empty() || acc.0 == cand.0 {
-        acc.0.clone()
-    } else {
-        return None;
-    };
-    let file = if acc.1.is_empty() {
-        cand.1.clone()
-    } else if cand.1.is_empty() || acc.1 == cand.1 {
-        acc.1.clone()
-    } else {
-        return None;
-    };
-    Some((run, file))
+    Some((refine_part(&acc.0, &cand.0)?, refine_part(&acc.1, &cand.1)?))
 }
 
 fn resolve_bucket_matches(ids_per_tool: &[Vec<AcqIdentity>]) -> Vec<HashSet<AcqIdentity>> {
@@ -328,7 +306,6 @@ fn extract_tool_psms(psms: &[PsmRecord], tool: LocalizationTool) -> Vec<Extracte
     out
 }
 
-/// Compute unified decoy-AA global FLR across any non-empty subset of tools on their shared PSM set.
 pub fn compute_decoy_flr(
     tool_psms: &[(LocalizationTool, &[PsmRecord])],
     q_threshold: Option<f64>,
@@ -492,7 +469,6 @@ pub fn compute_decoy_flr(
     results
 }
 
-/// Format an FLR curve as CSV matching `onsite/decoy_flr.py::_write_curve_csv`.
 pub fn format_curve_csv(res: &ToolFlrResult) -> String {
     let mut out = String::from("rank,score,cum_target,cum_decoy,flr_raw,qval\n");
     let n = res.curve.ranks.len().min(res.site_records.len());

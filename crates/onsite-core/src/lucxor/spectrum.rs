@@ -4,14 +4,12 @@ use crate::spectrum::Spectrum;
 
 #[derive(Debug, Clone)]
 pub struct LucXorSpectrum {
-    /// Positive-intensity peaks sorted by ascending m/z for O(log n) search and contiguous access.
     pub mz_sorted: Vec<f64>,
     pub raw_intensity: Vec<f64>,
     pub norm_intensity: Vec<f64>,
     pub max_i: f64,
 }
 
-/// Reusable per-PSM scratch buffers for zero-allocation `match_ions_with_scratch`.
 #[derive(Debug, Default)]
 pub struct MatchScratch {
     pub(crate) claimed: Vec<bool>,
@@ -130,7 +128,6 @@ impl LucXorSpectrum {
         self.mz_sorted.len()
     }
 
-    /// Match theoretical ions `(mz, ion_type)` into reusable `scratch` with zero heap allocation.
     pub fn match_ions_with_scratch(
         &self,
         theo_mz: &[f64],
@@ -188,10 +185,6 @@ impl LucXorSpectrum {
         }
     }
 
-    /// Match theoretical ions `(mz, ion_type)` against this spectrum using LucXor's exact rule:
-    /// half-width window `[theo - tol/2, theo + tol/2]`, pick most intense peak per ion,
-    /// resolve multi-ion claims on the same peak by smallest `|obs_mz - theo_mz|`.
-    /// Returns `(sorted_peak_idx, ion_type_char, mass_diff)`.
     pub fn match_ions(
         &self,
         theo_mz: &[f64],

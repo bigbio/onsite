@@ -1,8 +1,4 @@
-//! Pure-Rust PSI `mzIdentML` (1.1 / 1.2) reader and writer without PyOpenMS.
-//!
-//! Implements PSI-mzIdentML target/decoy shared-peptide semantics, custom score-type
-//! round-trip hints, neutral-loss CV filtering, terminal modification specificity rules,
-//! and XML 1.0 control-character and non-finite float sanitization.
+//! Pure-Rust PSI `mzIdentML` (1.1 / 1.2) reader and writer.
 
 mod read;
 mod write;
@@ -10,8 +6,9 @@ mod write;
 pub use read::read_mzid;
 pub use write::write_mzid;
 
-use quick_xml::events::BytesStart;
 use thiserror::Error;
+
+pub(crate) use crate::idxml::{attr_str, parse_bool};
 
 pub(crate) const META_SCORE_TYPE_HINT: &str = "onsite:score_type";
 pub(crate) const META_HSB_HINT: &str = "onsite:higher_score_better";
@@ -26,25 +23,6 @@ pub enum MzidError {
     InvalidMzid(String),
     #[error("UTF-8 decode error: {0}")]
     Utf8(#[from] std::str::Utf8Error),
-}
-
-pub(crate) fn attr_str(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
-    for attr in e.attributes().flatten() {
-        if attr.key.as_ref().as_bytes() == name {
-            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
-                return Some(v.into_owned());
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_bool(s: &str, default: bool) -> bool {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => true,
-        "false" | "0" | "no" => false,
-        _ => default,
-    }
 }
 
 pub(crate) fn map_mzid_userparam_type(unit_or_type: Option<&str>) -> &'static str {
@@ -68,8 +46,6 @@ pub(crate) fn to_mzid_xsd_type(vtype: &str) -> &'static str {
     }
 }
 
-/// Map known PSI-MS PSM score CV accessions to `(canonical_name, higher_is_better, priority, is_pep)`.
-/// Lower priority number wins as the primary PSM score.
 pub(crate) fn classify_score_cv(accession: &str) -> Option<(&'static str, bool, u8, bool)> {
     match accession {
         "MS:1001493" => Some(("Posterior Error Probability", false, 1, true)),

@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::array::{
-    new_null_array, Array, ArrayRef, BooleanArray, BooleanBuilder, Float32Array, Float32Builder,
-    Float64Array, Float64Builder, Int16Array, Int32Array, Int32Builder, Int64Array, Int8Array,
-    LargeListArray, LargeStringArray, ListArray, ListBuilder, StringArray, StringBuilder,
+    new_null_array, Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array,
+    Int32Array, Int64Array, Int8Array, LargeListArray, LargeStringArray, ListArray, StringArray,
     StringViewArray, StructArray, UInt32Array, UInt64Array,
 };
 use arrow::buffer::OffsetBuffer;
@@ -311,35 +310,35 @@ fn unwrap_list_struct(
 }
 
 fn flatten_list_struct(arr: &ArrayRef) -> Option<(Vec<(usize, usize)>, &StructArray)> {
-    if let Some(la) = arr.as_any().downcast_ref::<ListArray>() {
+    let (st, ranges) = if let Some(la) = arr.as_any().downcast_ref::<ListArray>() {
         let st = la.values().as_any().downcast_ref::<StructArray>()?;
-        let offsets = la.value_offsets();
-        let ranges = (0..la.len())
-            .map(|row| {
-                if la.is_null(row) {
+        let off = la.value_offsets();
+        let r = (0..la.len())
+            .map(|i| {
+                if la.is_null(i) {
                     (0, 0)
                 } else {
-                    (offsets[row] as usize, offsets[row + 1] as usize)
+                    (off[i] as usize, off[i + 1] as usize)
                 }
             })
             .collect();
-        return Some((ranges, st));
-    }
-    if let Some(la) = arr.as_any().downcast_ref::<LargeListArray>() {
+        (st, r)
+    } else {
+        let la = arr.as_any().downcast_ref::<LargeListArray>()?;
         let st = la.values().as_any().downcast_ref::<StructArray>()?;
-        let offsets = la.value_offsets();
-        let ranges = (0..la.len())
-            .map(|row| {
-                if la.is_null(row) {
+        let off = la.value_offsets();
+        let r = (0..la.len())
+            .map(|i| {
+                if la.is_null(i) {
                     (0, 0)
                 } else {
-                    (offsets[row] as usize, offsets[row + 1] as usize)
+                    (off[i] as usize, off[i + 1] as usize)
                 }
             })
             .collect();
-        return Some((ranges, st));
-    }
-    None
+        (st, r)
+    };
+    Some((ranges, st))
 }
 
 fn extension_null_array(
@@ -749,27 +748,18 @@ pub(crate) fn build_additional_scores_array(
     struct_fields: Fields,
     ordered: &[&PsmRecord],
 ) -> Result<ArrayRef, IdParquetError> {
-    let mut lengths = Vec::with_capacity(ordered.len());
-    let mut names = StringBuilder::new();
-    let mut values = Float64Builder::new();
-    let mut higher = BooleanBuilder::new();
-    for psm in ordered {
-        lengths.push(psm.additional_scores.len());
-        for sc in &psm.additional_scores {
-            names.append_value(&sc.score_name);
-            values.append_value(sc.score_value);
-            match sc.higher_better {
-                Some(b) => higher.append_value(b),
-                None => higher.append_null(),
-            }
-        }
-    }
+    let lengths: Vec<usize> = ordered.iter().map(|p| p.additional_scores.len()).collect();
+    let flat = || ordered.iter().flat_map(|p| &p.additional_scores);
     let st = StructArray::try_new(
         struct_fields,
         vec![
-            Arc::new(names.finish()),
-            Arc::new(values.finish()),
-            Arc::new(higher.finish()),
+            Arc::new(StringArray::from_iter_values(
+                flat().map(|s| s.score_name.as_str()),
+            )),
+            Arc::new(Float64Array::from_iter_values(
+                flat().map(|s| s.score_value),
+            )),
+            Arc::new(BooleanArray::from_iter(flat().map(|s| s.higher_better))),
         ],
         None,
     )?;
@@ -781,74 +771,45 @@ pub(crate) fn build_protein_accessions_array(
     struct_fields: Fields,
     ordered: &[&PsmRecord],
 ) -> Result<ArrayRef, IdParquetError> {
-    let mut lengths = Vec::with_capacity(ordered.len());
-    let mut accs = StringBuilder::new();
-    let mut before = StringBuilder::new();
-    let mut after = StringBuilder::new();
-    let mut starts = Int32Builder::new();
-    let mut ends = Int32Builder::new();
-    for psm in ordered {
-        lengths.push(psm.protein_accessions.len());
-        for ev in &psm.protein_accessions {
-            accs.append_value(&ev.accession);
-            before.append_value(&ev.aa_before);
-            after.append_value(&ev.aa_after);
-            starts.append_value(ev.start);
-            ends.append_value(ev.end);
-        }
-    }
+    let lengths: Vec<usize> = ordered.iter().map(|p| p.protein_accessions.len()).collect();
+    let flat = || ordered.iter().flat_map(|p| &p.protein_accessions);
     let st = StructArray::try_new(
         struct_fields,
         vec![
-            Arc::new(accs.finish()),
-            Arc::new(before.finish()),
-            Arc::new(after.finish()),
-            Arc::new(starts.finish()),
-            Arc::new(ends.finish()),
+            Arc::new(StringArray::from_iter_values(
+                flat().map(|e| e.accession.as_str()),
+            )),
+            Arc::new(StringArray::from_iter_values(
+                flat().map(|e| e.aa_before.as_str()),
+            )),
+            Arc::new(StringArray::from_iter_values(
+                flat().map(|e| e.aa_after.as_str()),
+            )),
+            Arc::new(Int32Array::from_iter_values(flat().map(|e| e.start))),
+            Arc::new(Int32Array::from_iter_values(flat().map(|e| e.end))),
         ],
         None,
     )?;
     wrap_list_array(false, elem_field, &lengths, Arc::new(st))
 }
 
-pub(crate) fn build_null_f32_list(n: usize) -> ArrayRef {
-    let ef = Arc::new(Field::new("element", DataType::Float32, true));
-    let mut lb = ListBuilder::new(Float32Builder::new()).with_field(ef);
-    for _ in 0..n {
-        lb.append_null();
-    }
-    Arc::new(lb.finish())
+pub(crate) fn build_null_list(elem_dt: DataType, n: usize) -> ArrayRef {
+    new_null_array(
+        &DataType::List(Arc::new(Field::new("element", elem_dt, true))),
+        n,
+    )
 }
 
-pub(crate) fn build_null_i32_list(n: usize) -> ArrayRef {
-    let ef = Arc::new(Field::new("element", DataType::Int32, true));
-    let mut lb = ListBuilder::new(Int32Builder::new()).with_field(ef);
-    for _ in 0..n {
-        lb.append_null();
-    }
-    Arc::new(lb.finish())
-}
-
-pub(crate) fn build_null_str_list(n: usize) -> ArrayRef {
-    let ef = Arc::new(Field::new("element", DataType::Utf8, true));
-    let mut lb = ListBuilder::new(StringBuilder::new()).with_field(ef);
-    for _ in 0..n {
-        lb.append_null();
-    }
-    Arc::new(lb.finish())
-}
-
-pub(crate) fn default_mod_fields() -> (Arc<Field>, Fields, Arc<Field>, Fields) {
+pub(crate) fn default_mod_elem_field() -> Arc<Field> {
     let psf = Fields::from(vec![
         Field::new("position", DataType::Utf8, true),
         Field::new("scores", DataType::Float64, true),
     ]);
-    let pef = Arc::new(Field::new("element", DataType::Struct(psf.clone()), true));
+    let pef = Arc::new(Field::new("element", DataType::Struct(psf), true));
     let sf = Fields::from(vec![
         Field::new("name", DataType::Utf8, true),
         Field::new("accession", DataType::Utf8, true),
-        Field::new("positions", DataType::List(pef.clone()), true),
+        Field::new("positions", DataType::List(pef), true),
     ]);
-    let ef = Arc::new(Field::new("element", DataType::Struct(sf.clone()), true));
-    (ef, sf, pef, psf)
+    Arc::new(Field::new("element", DataType::Struct(sf), true))
 }

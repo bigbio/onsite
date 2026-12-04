@@ -35,8 +35,6 @@ impl MetaValue {
     }
 }
 
-/// Format a float matching Python `str(float)` conventions (including `.0` for integers and
-/// zero-padded signed exponents like `1e-07` / `1e+16`).
 pub fn format_py_float(v: f64) -> String {
     if v.is_nan() {
         return "nan".to_string();
@@ -82,7 +80,6 @@ pub struct AdditionalScore {
     pub higher_better: Option<bool>,
 }
 
-/// Protein evidence linking a PSM to a protein sequence position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProteinEvidence {
     pub accession: String,
@@ -92,7 +89,6 @@ pub struct ProteinEvidence {
     pub end: i32,
 }
 
-/// Canonical in-memory representation of one protein hit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProteinRecord {
     pub accession: String,
@@ -104,7 +100,6 @@ pub struct ProteinRecord {
     pub run_identifier: String,
 }
 
-/// Canonical in-memory representation of one row in `psms.parquet`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PsmRecord {
     pub row_index: usize,
@@ -144,7 +139,6 @@ impl PsmRecord {
             .map(|m| m.value.as_str())
     }
 
-    /// Replace managed metavalues (exact match or prefix ending in `_`) while preserving all others.
     pub fn replace_managed_metas(&mut self, managed: &[&str], new_metas: Vec<MetaValue>) {
         self.psm_metavalues.retain(|m| {
             !managed.iter().any(|&p| {
@@ -159,7 +153,6 @@ impl PsmRecord {
     }
 }
 
-/// Format a `BTreeMap<usize, f64>` as Python dict repr `{3: 100.0, 5: 25.5}`.
 pub fn format_py_site_dict(map: &std::collections::BTreeMap<usize, f64>) -> String {
     let mut s = String::from("{");
     for (i, (k, v)) in map.iter().enumerate() {
@@ -174,7 +167,6 @@ pub fn format_py_site_dict(map: &std::collections::BTreeMap<usize, f64>) -> Stri
     s
 }
 
-/// Parse a Python-dict style site score string `{3: 100.0, 5: 25.5}` into a map.
 pub fn parse_py_site_dict(raw: &str) -> Option<std::collections::HashMap<usize, f64>> {
     let trimmed = raw.trim();
     let inner = trimmed.strip_prefix('{')?.strip_suffix('}')?.trim();

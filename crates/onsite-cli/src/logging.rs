@@ -1,10 +1,4 @@
-//! The single stderr log format of onsite.
-//!
-//! Every line is `[   12.3s] LEVEL stage: message`: the elapsed seconds since the run
-//! started, the log level (`ERROR`, `WARN`, `INFO`, `DEBUG`), the stage target, and the
-//! message. Library crates log through the `log` facade and never write to stderr directly.
-//! Each record is formatted once and written in a single `write_all` on locked stderr so
-//! lines from parallel rayon workers never interleave.
+//! Structured stderr logger for `onsite`.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -13,7 +7,6 @@ use std::time::Instant;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-/// Workspace crates by module-path prefix; external crates only surface warnings and errors.
 const OWN_CRATES: &[&str] = &["onsite", "onsite_cli", "onsite_core", "onsite_io"];
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -45,12 +38,10 @@ impl Log for StderrLogger {
     fn flush(&self) {}
 }
 
-/// Return true if the record originates from a crate in this workspace.
 fn from_own_crate(module_path: Option<&str>) -> bool {
     module_path.is_none_or(|m| OWN_CRATES.contains(&m.split("::").next().unwrap_or(m)))
 }
 
-/// Extract the stage label from a log target (`onsite_core::lucxor` -> `lucxor`).
 fn stage_of(target: &str) -> &str {
     target.rsplit("::").next().unwrap_or(target)
 }
@@ -65,7 +56,6 @@ fn level_word(level: Level) -> &'static str {
     }
 }
 
-/// Format a log record with the standard prefix repeated on each line of multi-line messages.
 fn render(secs: f64, level: Level, stage: &str, args: &std::fmt::Arguments) -> String {
     let message = match args.as_str() {
         Some(s) => std::borrow::Cow::Borrowed(s),
@@ -83,7 +73,6 @@ fn render(secs: f64, level: Level, stage: &str, args: &std::fmt::Arguments) -> S
     out
 }
 
-/// Map `--quiet` and `--verbose` CLI flags to a log level (`--quiet` wins when both are set).
 pub(crate) fn level_from_flags(quiet: bool, verbose: bool) -> LevelFilter {
     if quiet {
         LevelFilter::Warn
@@ -94,7 +83,6 @@ pub(crate) fn level_from_flags(quiet: bool, verbose: bool) -> LevelFilter {
     }
 }
 
-/// Install the stderr logger and start the run clock.
 pub(crate) fn init(level: LevelFilter) {
     START.get_or_init(Instant::now);
     let _ = log::set_logger(&LOGGER);

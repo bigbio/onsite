@@ -1,7 +1,4 @@
-//! Pure-Rust OpenMS `idXML` (v1.5) reader and writer without PyOpenMS.
-//!
-//! Supports multi-run `PH_*` scoping, decoy `ProteinHit` preservation, `*List` UserParam
-//! round-tripping, and XML 1.0 control-character and non-finite float sanitization.
+//! Pure-Rust OpenMS `idXML` (v1.5) reader and writer.
 
 mod read;
 mod write;
@@ -33,7 +30,6 @@ pub enum IdXmlError {
     Utf8(#[from] std::str::Utf8Error),
 }
 
-/// Create a unique sibling temporary file in the target directory for atomic XML replacement.
 pub(crate) fn create_xml_temp_file(dest: &Path) -> Result<(PathBuf, File), std::io::Error> {
     let parent = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => {
@@ -62,8 +58,6 @@ pub(crate) fn create_xml_temp_file(dest: &Path) -> Result<(PathBuf, File), std::
     ))
 }
 
-/// Strip XML 1.0 illegal control characters, escape XML metacharacters, and encode tabs/newlines
-/// as numeric character references so XML 1.0 attribute normalization preserves whitespace verbatim.
 pub(crate) fn clean_xml_escape(s: &str) -> String {
     let cleaned: String = s
         .chars()
@@ -85,7 +79,6 @@ pub(crate) fn clean_xml_escape(s: &str) -> String {
     out
 }
 
-/// Replace non-finite floats with `0.0` before XML serialization.
 pub(crate) fn sanitize_xml_float(v: f64) -> f64 {
     if v.is_finite() {
         v
@@ -94,7 +87,6 @@ pub(crate) fn sanitize_xml_float(v: f64) -> f64 {
     }
 }
 
-/// Replace non-finite float strings with `"0.0"` before XML serialization.
 pub(crate) fn sanitize_float_str(s: &str) -> String {
     match s.trim().parse::<f64>() {
         Ok(v) if v.is_finite() => s.trim().to_string(),
@@ -102,7 +94,6 @@ pub(crate) fn sanitize_float_str(s: &str) -> String {
     }
 }
 
-/// Extract scan number from spectrum reference, defaulting to `-1` when absent.
 pub(crate) fn extract_scan_strict(spec_ref: &str) -> i32 {
     extract_scan_number(spec_ref).unwrap_or(-1)
 }

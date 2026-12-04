@@ -27,7 +27,6 @@ pub struct LucXorConfig {
     pub max_charge_state: i32,
     pub max_peptide_length: usize,
     pub max_num_perm: usize,
-    /// Explicit modeling score threshold (`None` = auto-adjust based on score type).
     pub modeling_score_threshold: Option<f64>,
     pub scoring_threshold: f64,
     pub min_num_psms_model: usize,
@@ -65,20 +64,15 @@ impl Default for LucXorConfig {
 }
 
 impl LucXorConfig {
-    /// Extract single-letter target amino acids from strings like `"Phospho (S)"`, `"PhosphoDecoy (A)"`.
     pub fn target_amino_acids(&self) -> HashSet<u8> {
         let mut set = HashSet::new();
         for item in &self.target_modifications {
-            for m in item.split(',') {
-                let m = m.trim();
+            for m in item.split(',').map(str::trim) {
                 if let Some(open) = m.rfind('(') {
                     if let Some(close) = m[open + 1..].find(')') {
                         let inner = m[open + 1..open + 1 + close].trim();
-                        if inner.len() == 1 {
-                            let b = inner.as_bytes()[0].to_ascii_uppercase();
-                            if b.is_ascii_uppercase() {
-                                set.insert(b);
-                            }
+                        if inner.len() == 1 && inner.as_bytes()[0].is_ascii_alphabetic() {
+                            set.insert(inner.as_bytes()[0].to_ascii_uppercase());
                         }
                     }
                 }
@@ -87,57 +81,14 @@ impl LucXorConfig {
         set
     }
 
-    /// Parse signed neutral loss masses (e.g. `-97.97690`) from `neutral_losses`.
     pub fn parsed_neutral_loss_masses(&self) -> Vec<f64> {
-        let mut out = Vec::new();
-        for item in &self.neutral_losses {
-            let parts: Vec<&str> = item.split_whitespace().collect();
-            if parts.len() >= 3 {
-                if let Ok(m) = parts[2].parse::<f64>() {
-                    out.push(m);
-                }
-            }
-        }
-        out
+        self.neutral_losses
+            .iter()
+            .filter_map(|item| item.split_whitespace().nth(2)?.parse::<f64>().ok())
+            .collect()
     }
 }
 
-const DECOY_SYMBOLS: [Option<char>; 26] = [
-    Some('2'),
-    None,
-    Some('6'),
-    Some('5'),
-    Some('7'),
-    Some('&'),
-    Some('9'),
-    Some('0'),
-    Some('@'),
-    None,
-    Some('$'),
-    Some('#'),
-    Some('%'),
-    Some('4'),
-    None,
-    Some(';'),
-    Some('8'),
-    Some('3'),
-    Some('^'),
-    Some('*'),
-    None,
-    Some('~'),
-    Some('?'),
-    None,
-    Some('='),
-    None,
-];
-
-/// Decoy amino acid symbol mapping (matches LuciPHOr2 / `onsite/lucxor/constants.py`).
-pub fn decoy_symbol_for_aa(aa: u8) -> Option<char> {
-    let idx = aa.to_ascii_uppercase().checked_sub(b'A')? as usize;
-    *DECOY_SYMBOLS.get(idx)?
-}
-
-/// Deterministic XorShift64* PRNG for reproducible shuffling/subsampling without extra crates.
 #[derive(Debug, Clone)]
 pub struct SimpleRng {
     state: u64,
@@ -145,8 +96,9 @@ pub struct SimpleRng {
 
 impl SimpleRng {
     pub fn new(seed: u64) -> Self {
-        let s = if seed == 0 { 0x9e3779b97f4a7c15 } else { seed };
-        Self { state: s }
+        Self {
+            state: if seed == 0 { 0x9e3779b97f4a7c15 } else { seed },
+        }
     }
 
     #[inline]
@@ -159,14 +111,6 @@ impl SimpleRng {
         x.wrapping_mul(0x2545F4914F6CDD1D)
     }
 
-    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
-        for i in (1..slice.len()).rev() {
-            let j = (self.next_u64() as usize) % (i + 1);
-            slice.swap(i, j);
-        }
-    }
-
-    /// Sample `k` distinct indices from `0..n` (partial Fisher-Yates).
     pub fn sample_indices(&mut self, n: usize, k: usize) -> Vec<usize> {
         let mut pool: Vec<usize> = (0..n).collect();
         let take = k.min(n);

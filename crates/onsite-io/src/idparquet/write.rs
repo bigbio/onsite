@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{
-    ArrayRef, BooleanArray, Float64Array, Int32Array, ListBuilder, StringArray, StringBuilder,
+    new_null_array, ArrayRef, BooleanArray, Float64Array, Int32Array, ListBuilder, StringArray,
+    StringBuilder,
 };
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
@@ -16,8 +17,8 @@ use onsite_core::psm::{parse_py_site_dict, ModificationEntry, ProteinRecord, Psm
 
 use crate::idparquet::codec::{
     build_additional_scores_array, build_metavalues_array_with_rank, build_modifications_array,
-    build_null_f32_list, build_null_i32_list, build_null_str_list, build_protein_accessions_array,
-    build_spec_metavalues_array, cast_if_needed, default_mod_fields,
+    build_null_list, build_protein_accessions_array, build_spec_metavalues_array, cast_if_needed,
+    default_mod_elem_field,
 };
 use crate::idparquet::{
     create_unique_tmp_file, normalize_idparquet_out_dir, same_path, write_parquet_staged,
@@ -367,8 +368,11 @@ fn build_updated_batch(
             Some(dataset.batch.column(mods_idx)),
         )?;
     } else {
-        let (mod_ef, _, _, _) = default_mod_fields();
-        let field = Field::new("modifications", DataType::List(mod_ef), true);
+        let field = Field::new(
+            "modifications",
+            DataType::List(default_mod_elem_field()),
+            true,
+        );
         let arr = build_modifications_array(&field, &mods_per_row, None)?;
         out_fields.push(Arc::new(field));
         new_columns.push(arr);
@@ -409,11 +413,6 @@ fn stage_snapshot_companions(
     Ok(())
 }
 
-/// Write an updated `idParquet` directory preserving the source schema and companion parquet files.
-///
-/// Updates `peptidoform`, `psm_metavalues`, and `modifications` (populated from `peptidoform`
-/// and site-score metavalues, matching `onsite/idparquet.py::_save_psms_parquet`).
-/// Safe for in-place updates (`out_path == dataset.source_dir`) using atomic temp-file rename.
 pub fn write_idparquet_updated<P: AsRef<Path>>(
     out_path: P,
     dataset: &IdParquetDataset,
@@ -465,13 +464,13 @@ struct ScratchSchemaParts {
 }
 
 fn build_scratch_schema() -> ScratchSchemaParts {
-    let (mod_ef, _, _, _) = default_mod_fields();
-    let mv_sf = Fields::from(vec![
-        Field::new("name", DataType::Utf8, true),
-        Field::new("value", DataType::Utf8, true),
-        Field::new("value_type", DataType::Utf8, true),
-    ]);
-    let mv_ef = Arc::new(Field::new("element", DataType::Struct(mv_sf), true));
+    let mod_field = Field::new(
+        "modifications",
+        DataType::List(default_mod_elem_field()),
+        true,
+    );
+    let psm_mv_field = default_metavalues_field("psm_metavalues");
+    let spec_mv_field = default_metavalues_field("spectrum_metavalues");
     let add_sf = Fields::from(vec![
         Field::new("score_name", DataType::Utf8, true),
         Field::new("score_value", DataType::Float64, true),
@@ -493,10 +492,6 @@ fn build_scratch_schema() -> ScratchSchemaParts {
     let f32_ef = Arc::new(Field::new("element", DataType::Float32, true));
     let i32_ef = Arc::new(Field::new("element", DataType::Int32, true));
     let str_ef = Arc::new(Field::new("element", DataType::Utf8, true));
-
-    let mod_field = Field::new("modifications", DataType::List(mod_ef), true);
-    let psm_mv_field = Field::new("psm_metavalues", DataType::List(mv_ef.clone()), true);
-    let spec_mv_field = Field::new("spectrum_metavalues", DataType::List(mv_ef), true);
 
     let schema = Arc::new(Schema::new(vec![
         Field::new("sequence", DataType::Utf8, true),
@@ -546,6 +541,7 @@ fn build_scratch_batch(
     parts: &ScratchSchemaParts,
     psms: &[PsmRecord],
 ) -> Result<RecordBatch, IdParquetError> {
+    let n = psms.len();
     let refs: Vec<&PsmRecord> = psms.iter().collect();
     let build_scratch_mod = |p: &PsmRecord| -> Vec<ModificationEntry> {
         let ss = select_site_scores(p);
@@ -554,98 +550,60 @@ fn build_scratch_batch(
             Err(_) => p.modifications.clone(),
         }
     };
-    let mods_per_row: Vec<Vec<ModificationEntry>> = if psms.len() >= 2048 {
+    let mods_per_row: Vec<Vec<ModificationEntry>> = if n >= 2048 {
         psms.par_iter().map(build_scratch_mod).collect()
     } else {
         psms.iter().map(build_scratch_mod).collect()
     };
     let columns: Vec<ArrayRef> = vec![
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.sequence.as_str()))
-                .collect::<StringArray>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.peptidoform.as_str()))
-                .collect::<StringArray>(),
-        ),
+        Arc::new(StringArray::from_iter_values(
+            psms.iter().map(|p| p.sequence.as_str()),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            psms.iter().map(|p| p.peptidoform.as_str()),
+        )),
         build_modifications_array(&parts.mod_field, &mods_per_row, None)?,
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.precursor_charge))
-                .collect::<Int32Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.posterior_error_probability))
-                .collect::<Float64Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.is_decoy))
-                .collect::<BooleanArray>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.calculated_mz))
-                .collect::<Float64Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.observed_mz))
-                .collect::<Float64Array>(),
-        ),
+        Arc::new(Int32Array::from_iter_values(
+            psms.iter().map(|p| p.precursor_charge),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            psms.iter().map(|p| p.posterior_error_probability),
+        )),
+        Arc::new(BooleanArray::from_iter(
+            psms.iter().map(|p| Some(p.is_decoy)),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            psms.iter().map(|p| p.calculated_mz),
+        )),
+        Arc::new(Float64Array::from_iter_values(
+            psms.iter().map(|p| p.observed_mz),
+        )),
         build_additional_scores_array(parts.add_ef.clone(), parts.add_sf.clone(), &refs)?,
         build_protein_accessions_array(parts.pa_ef.clone(), parts.pa_sf.clone(), &refs)?,
-        Arc::new(
-            psms.iter()
-                .map(|_| Option::<f64>::None)
-                .collect::<Float64Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.reference_file_name.as_str()))
-                .collect::<StringArray>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|_| Option::<&str>::None)
-                .collect::<StringArray>(),
-        ),
-        Arc::new(psms.iter().map(|p| Some(p.scan)).collect::<Int32Array>()),
-        Arc::new(psms.iter().map(|p| Some(p.rt)).collect::<Float64Array>()),
-        Arc::new(
-            psms.iter()
-                .map(|_| Option::<f64>::None)
-                .collect::<Float64Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.spectrum_reference.as_str()))
-                .collect::<StringArray>(),
-        ),
-        Arc::new(psms.iter().map(|p| Some(p.score)).collect::<Float64Array>()),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.score_type.as_str()))
-                .collect::<StringArray>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.higher_score_better))
-                .collect::<BooleanArray>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.hit_index))
-                .collect::<Int32Array>(),
-        ),
-        Arc::new(
-            psms.iter()
-                .map(|p| Some(p.peptide_identification_index))
-                .collect::<Int32Array>(),
-        ),
+        new_null_array(&DataType::Float64, n),
+        Arc::new(StringArray::from_iter_values(
+            psms.iter().map(|p| p.reference_file_name.as_str()),
+        )),
+        new_null_array(&DataType::Utf8, n),
+        Arc::new(Int32Array::from_iter_values(psms.iter().map(|p| p.scan))),
+        Arc::new(Float64Array::from_iter_values(psms.iter().map(|p| p.rt))),
+        new_null_array(&DataType::Float64, n),
+        Arc::new(StringArray::from_iter_values(
+            psms.iter().map(|p| p.spectrum_reference.as_str()),
+        )),
+        Arc::new(Float64Array::from_iter_values(psms.iter().map(|p| p.score))),
+        Arc::new(StringArray::from_iter_values(
+            psms.iter().map(|p| p.score_type.as_str()),
+        )),
+        Arc::new(BooleanArray::from_iter(
+            psms.iter().map(|p| Some(p.higher_score_better)),
+        )),
+        Arc::new(Int32Array::from_iter_values(
+            psms.iter().map(|p| p.hit_index),
+        )),
+        Arc::new(Int32Array::from_iter_values(
+            psms.iter().map(|p| p.peptide_identification_index),
+        )),
         build_metavalues_array_with_rank(&parts.psm_mv_field, &refs, None)?,
         build_spec_metavalues_array(&parts.spec_mv_field, &refs)?,
         Arc::new(
@@ -653,17 +611,14 @@ fn build_scratch_batch(
                 .map(|p| (!p.run_identifier.is_empty()).then_some(p.run_identifier.as_str()))
                 .collect::<StringArray>(),
         ),
-        build_null_f32_list(psms.len()),
-        build_null_f32_list(psms.len()),
-        build_null_i32_list(psms.len()),
-        build_null_str_list(psms.len()),
+        build_null_list(DataType::Float32, n),
+        build_null_list(DataType::Float32, n),
+        build_null_list(DataType::Int32, n),
+        build_null_list(DataType::Utf8, n),
     ];
     Ok(RecordBatch::try_new(parts.schema.clone(), columns)?)
 }
 
-/// Write a complete `idParquet` directory from scratch (without requiring a source
-/// `idParquet` directory), matching the exact 29-column QPX/OpenMS `psms.parquet` schema
-/// and writing companion `proteins.parquet`, `search_params.parquet`, and `protein_groups.parquet`.
 pub fn write_idparquet_from_scratch<P: AsRef<Path>>(
     out_path: P,
     psms: &[PsmRecord],
@@ -754,33 +709,23 @@ fn stage_proteins_parquet(
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
-            Arc::new(
-                rows.iter()
-                    .map(|r| Some(r.accession.as_str()))
-                    .collect::<StringArray>(),
-            ),
-            Arc::new(rows.iter().map(|r| Some(r.score)).collect::<Float64Array>()),
-            Arc::new(rows.iter().map(|r| Some(r.rank)).collect::<Int32Array>()),
-            Arc::new(
-                rows.iter()
-                    .map(|r| Some(r.sequence.as_str()))
-                    .collect::<StringArray>(),
-            ),
-            Arc::new(
-                rows.iter()
-                    .map(|r| Some(r.description.as_str()))
-                    .collect::<StringArray>(),
-            ),
-            Arc::new(
-                rows.iter()
-                    .map(|r| Some(r.is_decoy))
-                    .collect::<BooleanArray>(),
-            ),
-            Arc::new(
-                rows.iter()
-                    .map(|r| Some(r.run_identifier.as_str()))
-                    .collect::<StringArray>(),
-            ),
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| r.accession.as_str()),
+            )),
+            Arc::new(Float64Array::from_iter_values(rows.iter().map(|r| r.score))),
+            Arc::new(Int32Array::from_iter_values(rows.iter().map(|r| r.rank))),
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| r.sequence.as_str()),
+            )),
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| r.description.as_str()),
+            )),
+            Arc::new(BooleanArray::from_iter(
+                rows.iter().map(|r| Some(r.is_decoy)),
+            )),
+            Arc::new(StringArray::from_iter_values(
+                rows.iter().map(|r| r.run_identifier.as_str()),
+            )),
         ],
     )?;
     write_parquet_staged(out_dir, "proteins.parquet", schema, &batch)

@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use onsite_core::chemistry::{ModDb, Modification, PeptideSequence};
+use onsite_core::chemistry::{ModDb, ModEntry, Modification, PeptideSequence};
 use onsite_core::psm::{ProteinRecord, PsmRecord};
 
 use crate::idxml::{
@@ -395,38 +395,28 @@ fn collect_pevs(
 }
 
 fn write_mzid_preamble<W: Write>(w: &mut W) -> Result<(), MzidError> {
-    writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
-    writeln!(
+    write!(
         w,
-        r#"<MzIdentML xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://psidev.info/psi/pi/mzIdentML/1.1 https://raw.githubusercontent.com/HUPO-PSI/mzIdentML/master/schema/mzIdentML1.1.0.xsd" xmlns="http://psidev.info/psi/pi/mzIdentML/1.1" version="1.1.0" id="ONSITE_RS_1">"#
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<MzIdentML xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" ",
+            "xsi:schemaLocation=\"http://psidev.info/psi/pi/mzIdentML/1.1 ",
+            "https://raw.githubusercontent.com/HUPO-PSI/mzIdentML/master/schema/mzIdentML1.1.0.xsd\" ",
+            "xmlns=\"http://psidev.info/psi/pi/mzIdentML/1.1\" version=\"1.1.0\" id=\"ONSITE_RS_1\">\n",
+            "<cvList>\n",
+            "\t<cv id=\"PSI-MS\" fullName=\"Proteomics Standards Initiative Mass Spectrometry Vocabularies\" uri=\"http://purl.obolibrary.org/obo/ms/psi-ms.obo\" version=\"3.15.0\"/>\n",
+            "\t<cv id=\"UNIMOD\" fullName=\"UNIMOD\" uri=\"http://www.unimod.org/obo/unimod.obo\"/>\n",
+            "\t<cv id=\"UO\" fullName=\"UNIT-ONTOLOGY\" uri=\"https://raw.githubusercontent.com/bio-ontology-research-group/unit-ontology/master/unit.obo\"/>\n",
+            "</cvList>\n",
+            "<AnalysisSoftwareList>\n",
+            "\t<AnalysisSoftware version=\"0.1.0\" name=\"onsite-rs\" id=\"SOF_0\">\n",
+            "\t\t<SoftwareName>\n",
+            "\t\t\t<cvParam accession=\"MS:1001456\" cvRef=\"PSI-MS\" name=\"analysis software\"/>\n",
+            "\t\t</SoftwareName>\n",
+            "\t</AnalysisSoftware>\n",
+            "</AnalysisSoftwareList>\n",
+        )
     )?;
-    writeln!(w, "<cvList>")?;
-    writeln!(
-        w,
-        "\t<cv id=\"PSI-MS\" fullName=\"Proteomics Standards Initiative Mass Spectrometry Vocabularies\" uri=\"http://purl.obolibrary.org/obo/ms/psi-ms.obo\" version=\"3.15.0\"/>"
-    )?;
-    writeln!(
-        w,
-        "\t<cv id=\"UNIMOD\" fullName=\"UNIMOD\" uri=\"http://www.unimod.org/obo/unimod.obo\"/>"
-    )?;
-    writeln!(
-        w,
-        "\t<cv id=\"UO\" fullName=\"UNIT-ONTOLOGY\" uri=\"https://raw.githubusercontent.com/bio-ontology-research-group/unit-ontology/master/unit.obo\"/>"
-    )?;
-    writeln!(w, "</cvList>")?;
-    writeln!(w, "<AnalysisSoftwareList>")?;
-    writeln!(
-        w,
-        "\t<AnalysisSoftware version=\"0.1.0\" name=\"onsite-rs\" id=\"SOF_0\">"
-    )?;
-    writeln!(w, "\t\t<SoftwareName>")?;
-    writeln!(
-        w,
-        "\t\t\t<cvParam accession=\"MS:1001456\" cvRef=\"PSI-MS\" name=\"analysis software\"/>"
-    )?;
-    writeln!(w, "\t\t</SoftwareName>")?;
-    writeln!(w, "\t</AnalysisSoftware>")?;
-    writeln!(w, "</AnalysisSoftwareList>")?;
     Ok(())
 }
 
@@ -890,6 +880,52 @@ fn write_sii_item<W: Write>(
     Ok(())
 }
 
+fn write_mzid_mod_xml<W: Write>(
+    w: &mut W,
+    location: Option<usize>,
+    residue: Option<char>,
+    delta: f64,
+    is_decoy_mod: bool,
+    entry: Option<&ModEntry>,
+    fallback_label: &str,
+) -> Result<(), std::io::Error> {
+    write!(w, "\t\t<Modification")?;
+    if let Some(loc) = location {
+        write!(w, " location=\"{loc}\"")?;
+    }
+    if let Some(aa) = residue {
+        write!(w, " residues=\"{aa}\"")?;
+    }
+    writeln!(
+        w,
+        " monoisotopicMassDelta=\"{:.6}\">",
+        sanitize_xml_float(delta)
+    )?;
+    if let Some((u, short_name)) = (!is_decoy_mod)
+        .then_some(entry)
+        .flatten()
+        .and_then(|e| e.unimod_num.map(|u| (u, e.short_name.as_str())))
+    {
+        writeln!(
+            w,
+            "\t\t\t<cvParam accession=\"UNIMOD:{u}\" name=\"{}\" cvRef=\"UNIMOD\"/>",
+            clean_xml_escape(short_name)
+        )?;
+    } else {
+        let label = if is_decoy_mod {
+            "PhosphoDecoy"
+        } else {
+            fallback_label
+        };
+        writeln!(
+            w,
+            "\t\t\t<cvParam accession=\"MS:1001460\" cvRef=\"PSI-MS\" name=\"unknown modification\" value=\"{}\"/>",
+            clean_xml_escape(label)
+        )?;
+    }
+    writeln!(w, "\t\t</Modification>")
+}
+
 fn write_mzid_typed_mod<W: Write>(
     w: &mut W,
     db: &ModDb,
@@ -905,48 +941,16 @@ fn write_mzid_typed_mod<W: Write>(
         .unimod_accession()
         .or_else(|| Some(modification.canonical_name()))
         .and_then(|key| db.lookup(key, residue));
-    let delta = sanitize_xml_float(
-        modification
-            .mono_mass_for(residue)
-            .or_else(|| entry.map(|e| e.diff_mono))
-            .unwrap_or(0.0),
-    );
-
-    write!(w, "\t\t<Modification")?;
-    if let Some(loc) = location {
-        write!(w, " location=\"{loc}\"")?;
-    }
-    if let Some(aa) = residue {
-        write!(w, " residues=\"{}\"", aa)?;
-    }
-    writeln!(w, " monoisotopicMassDelta=\"{:.6}\">", delta)?;
-
-    if !is_decoy_mod {
-        if let Some(e) = entry {
-            if let Some(u) = e.unimod_num {
-                writeln!(
-                    w,
-                    "\t\t\t<cvParam accession=\"UNIMOD:{}\" name=\"{}\" cvRef=\"UNIMOD\"/>",
-                    u,
-                    clean_xml_escape(&e.short_name)
-                )?;
-                writeln!(w, "\t\t</Modification>")?;
-                return Ok(());
-            }
-        }
-    }
+    let delta = modification
+        .mono_mass_for(residue)
+        .or_else(|| entry.map(|e| e.diff_mono))
+        .unwrap_or(0.0);
     let label = if is_decoy_mod {
-        "PhosphoDecoy".to_string()
+        String::new()
     } else {
         modification.to_proforma_tag()
     };
-    writeln!(
-        w,
-        "\t\t\t<cvParam accession=\"MS:1001460\" cvRef=\"PSI-MS\" name=\"unknown modification\" value=\"{}\"/>",
-        clean_xml_escape(&label)
-    )?;
-    writeln!(w, "\t\t</Modification>")?;
-    Ok(())
+    write_mzid_mod_xml(w, location, residue, delta, is_decoy_mod, entry, &label)
 }
 
 fn write_mzid_mod<W: Write>(
@@ -957,48 +961,11 @@ fn write_mzid_mod<W: Write>(
     mod_name: &str,
 ) -> Result<(), std::io::Error> {
     let entry = db.lookup(mod_name, residue);
-    let delta = sanitize_xml_float(
-        entry
-            .map(|e| e.diff_mono)
-            .or_else(|| db.diff_mono_mass(mod_name, residue))
-            .unwrap_or(0.0),
-    );
+    let delta = entry
+        .map(|e| e.diff_mono)
+        .or_else(|| db.diff_mono_mass(mod_name, residue))
+        .unwrap_or(0.0);
     let is_decoy_mod = mod_name.contains("PhosphoDecoy")
         || entry.is_some_and(|e| e.unimod_num == Some(99913) || e.short_name == "PhosphoDecoy");
-
-    write!(w, "\t\t<Modification")?;
-    if let Some(loc) = location {
-        write!(w, " location=\"{loc}\"")?;
-    }
-    if let Some(aa) = residue {
-        write!(w, " residues=\"{}\"", aa)?;
-    }
-    writeln!(w, " monoisotopicMassDelta=\"{:.6}\">", delta)?;
-
-    if !is_decoy_mod {
-        if let Some(e) = entry {
-            if let Some(u) = e.unimod_num {
-                writeln!(
-                    w,
-                    "\t\t\t<cvParam accession=\"UNIMOD:{}\" name=\"{}\" cvRef=\"UNIMOD\"/>",
-                    u,
-                    clean_xml_escape(&e.short_name)
-                )?;
-                writeln!(w, "\t\t</Modification>")?;
-                return Ok(());
-            }
-        }
-    }
-    let label = if is_decoy_mod {
-        "PhosphoDecoy"
-    } else {
-        mod_name
-    };
-    writeln!(
-        w,
-        "\t\t\t<cvParam accession=\"MS:1001460\" cvRef=\"PSI-MS\" name=\"unknown modification\" value=\"{}\"/>",
-        clean_xml_escape(label)
-    )?;
-    writeln!(w, "\t\t</Modification>")?;
-    Ok(())
+    write_mzid_mod_xml(w, location, residue, delta, is_decoy_mod, entry, mod_name)
 }

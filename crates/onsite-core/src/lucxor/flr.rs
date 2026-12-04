@@ -8,7 +8,7 @@ use crate::lucxor::config::TINY_NUM;
 use crate::lucxor::models::{linspace, mean};
 
 const NMARKS: usize = 10_001;
-const NORMAL_CONSTANT: f64 = 0.3989422804014327; // 1 / sqrt(2 * pi)
+const NORMAL_CONSTANT: f64 = 0.3989422804014327;
 
 #[derive(Debug, Clone)]
 pub struct FlrCalculator {
@@ -16,7 +16,6 @@ pub struct FlrCalculator {
     pub real_scores: Vec<f64>,
     pub decoy_scores: Vec<f64>,
     pub max_delta_score: f64,
-    /// Sorted mapping built from Round 1 FLR estimation: `(delta_score, global_flr, local_flr)`.
     pub mapping: Vec<(f64, f64, f64)>,
 }
 
@@ -45,8 +44,6 @@ impl FlrCalculator {
         }
     }
 
-    /// Run KDE estimation, global/local FDR ratio, and minorization.
-    /// Populates `self.mapping` for O(log n) lookup in Round 2.
     pub fn fit(&mut self) {
         self.mapping.clear();
         let n_real = self.real_scores.len();
@@ -113,7 +110,6 @@ impl FlrCalculator {
         self.mapping = entries;
     }
 
-    /// Find closest `(global_flr, local_flr)` for a given `delta_score` (matching `FLRCalculator::find_closest_flr`).
     pub fn find_closest_flr(&self, delta_score: f64) -> (f64, f64) {
         if self.mapping.is_empty()
             || !delta_score.is_finite()
@@ -225,7 +221,6 @@ fn global_auc(ticks: &[f64], f: &[f64], cum_auc: &[f64], x: f64) -> f64 {
     partial + cum_auc[idx + 1]
 }
 
-/// Exact minorization algorithm matching `onsite/lucxor/flr.py::perform_minorization`.
 fn perform_minorization(x: &[f64], fdr: &mut [f64], max_delta_score: f64) {
     let n = x.len();
     if n == 0 {

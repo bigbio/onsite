@@ -1,8 +1,4 @@
 //! Command-line entrypoint for `onsite` PTM site localization.
-//!
-//! Exposes `ascore`, `phosphors`, `lucxor`, `all`, and `decoy-flr` subcommands with
-//! typed CLI validation, drop-in compatibility with legacy `-in`/`-id`/`-out` flags, and
-//! a single structured stderr logger controlled by `--quiet` and `--verbose`.
 
 mod commands;
 mod logging;
@@ -64,9 +60,12 @@ enum Commands {
     DecoyFlr(DecoyFlrArgs),
 }
 
-/// Rewrite legacy single-dash multi-character flags (`-in`, `-id`, `-out`) to GNU long flags
-/// for compatibility with existing CLI scripts.
 fn normalize_legacy_args() -> Vec<String> {
+    const ALIASES: &[(&str, &str)] = &[
+        ("-in", "--in-file"),
+        ("-id", "--id-file"),
+        ("-out", "--out-file"),
+    ];
     let mut past_sep = false;
     std::env::args()
         .map(|a| {
@@ -77,21 +76,15 @@ fn normalize_legacy_args() -> Vec<String> {
                 past_sep = true;
                 return a;
             }
-            if a == "-in" {
-                "--in-file".to_string()
-            } else if let Some(rest) = a.strip_prefix("-in=") {
-                format!("--in-file={rest}")
-            } else if a == "-id" {
-                "--id-file".to_string()
-            } else if let Some(rest) = a.strip_prefix("-id=") {
-                format!("--id-file={rest}")
-            } else if a == "-out" {
-                "--out-file".to_string()
-            } else if let Some(rest) = a.strip_prefix("-out=") {
-                format!("--out-file={rest}")
-            } else {
-                a
+            for &(short, long) in ALIASES {
+                if a == short {
+                    return long.to_string();
+                }
+                if let Some(rest) = a.strip_prefix(short).and_then(|s| s.strip_prefix('=')) {
+                    return format!("{long}={rest}");
+                }
             }
+            a
         })
         .collect()
 }
