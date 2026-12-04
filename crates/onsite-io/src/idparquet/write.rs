@@ -11,7 +11,9 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use onsite_core::chemistry::PeptideSequence;
-use onsite_core::psm::{parse_py_site_dict, ModificationEntry, ProteinRecord, PsmRecord};
+use onsite_core::psm::{
+    parse_py_site_dict, MetaValue, ModificationEntry, ProteinRecord, PsmRecord,
+};
 
 use crate::idparquet::codec::{
     build_additional_scores_array, build_metavalues_array, build_modifications_array,
@@ -101,14 +103,95 @@ fn cleanup_staged(staged: &[(PathBuf, PathBuf)]) {
     }
 }
 
-fn commit_staged(staged: &[(PathBuf, PathBuf)]) -> Result<(), IdParquetError> {
-    for (tmp, dst) in staged {
+fn merge_regenerated_mods(
+    psm: &PsmRecord,
+    regenerated: Vec<ModificationEntry>,
+) -> Vec<ModificationEntry> {
+    if psm.modifications.is_empty() {
+        return regenerated;
+    }
+    let mut covered_positions: HashSet<String> = HashSet::new();
+    for entry in &regenerated {
+        for pos in &entry.positions {
+            covered_positions.insert(pos.position.clone());
+        }
+    }
+    let mut merged = regenerated;
+    for orig in &psm.modifications {
+        let missing_positions: Vec<_> = orig
+            .positions
+            .iter()
+            .filter(|p| !covered_positions.contains(&p.position))
+            .cloned()
+            .collect();
+        if !missing_positions.is_empty() {
+            merged.push(ModificationEntry {
+                name: orig.name.clone(),
+                accession: orig.accession.clone(),
+                positions: missing_positions,
+            });
+        }
+    }
+    merged
+}
+
+fn commit_staged(out_dir: &Path, staged: &[(PathBuf, PathBuf)]) -> Result<(), IdParquetError> {
+    if staged.len() == 1 {
+        let (tmp, dst) = &staged[0];
         if let Err(e) = fs::rename(tmp, dst) {
-            cleanup_staged(staged);
+            let _ = fs::remove_file(tmp);
             return Err(e.into());
+        }
+        return Ok(());
+    }
+    let mut backups: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(staged.len());
+    for (tmp, dst) in staged {
+        let backup = if dst.exists() {
+            let stem = dst
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_string());
+            let (bak, _f) = match create_unique_tmp_file(out_dir, &format!("{stem}.bak")) {
+                Ok(v) => v,
+                Err(e) => {
+                    rollback_staged(&backups, staged);
+                    return Err(e.into());
+                }
+            };
+            let _ = fs::remove_file(&bak);
+            if let Err(e) = fs::rename(dst, &bak) {
+                rollback_staged(&backups, staged);
+                return Err(e.into());
+            }
+            Some(bak)
+        } else {
+            None
+        };
+        if let Err(e) = fs::rename(tmp, dst) {
+            if let Some(ref bak) = backup {
+                let _ = fs::rename(bak, dst);
+            }
+            rollback_staged(&backups, staged);
+            return Err(e.into());
+        }
+        backups.push((dst.clone(), backup));
+    }
+    for (_, bak_opt) in backups {
+        if let Some(bak) = bak_opt {
+            let _ = fs::remove_file(bak);
         }
     }
     Ok(())
+}
+
+fn rollback_staged(backups: &[(PathBuf, Option<PathBuf>)], staged: &[(PathBuf, PathBuf)]) {
+    for (dst, bak_opt) in backups.iter().rev() {
+        let _ = fs::remove_file(dst);
+        if let Some(bak) = bak_opt {
+            let _ = fs::rename(bak, dst);
+        }
+    }
+    cleanup_staged(staged);
 }
 
 fn build_updated_batch(
@@ -155,7 +238,7 @@ fn build_updated_batch(
             }
             let ss = select_site_scores(p);
             match PeptideSequence::parse(&p.peptidoform) {
-                Ok(seq) => seq.to_idparquet_modifications(ss.as_ref()),
+                Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
                 Err(_) => p.modifications.clone(),
             }
         })
@@ -225,14 +308,16 @@ pub fn write_idparquet_updated<P: AsRef<Path>>(
     if !in_place {
         stage_source_companions(&dataset.source_dir, &out_dir, &mut staged)?;
     }
-    commit_staged(&staged)?;
+    commit_staged(&out_dir, &staged)?;
 
     if !in_place {
         for companion in COMPANION_FILES {
             if !dataset.source_dir.join(companion).is_file() {
                 let dst = out_dir.join(companion);
-                if dst.is_file() {
-                    let _ = fs::remove_file(&dst);
+                match fs::remove_file(&dst) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
                 }
             }
         }
@@ -333,13 +418,34 @@ fn build_scratch_batch(
     parts: &ScratchSchemaParts,
     psms: &[PsmRecord],
 ) -> Result<RecordBatch, IdParquetError> {
-    let refs: Vec<&PsmRecord> = psms.iter().collect();
+    let enriched_psms: Vec<PsmRecord> = psms
+        .iter()
+        .map(|p| {
+            let mut cloned = p.clone();
+            if let Some(r) = cloned.search_rank {
+                if r > 0
+                    && !cloned
+                        .psm_metavalues
+                        .iter()
+                        .any(|m| m.name == "onsite:search_rank")
+                {
+                    cloned.psm_metavalues.push(MetaValue {
+                        name: "onsite:search_rank".to_string(),
+                        value: r.to_string(),
+                        value_type: "int".to_string(),
+                    });
+                }
+            }
+            cloned
+        })
+        .collect();
+    let refs: Vec<&PsmRecord> = enriched_psms.iter().collect();
     let mods_per_row: Vec<Vec<ModificationEntry>> = psms
         .iter()
         .map(|p| {
             let ss = select_site_scores(p);
             match PeptideSequence::parse(&p.peptidoform) {
-                Ok(seq) => seq.to_idparquet_modifications(ss.as_ref()),
+                Ok(seq) => merge_regenerated_mods(p, seq.to_idparquet_modifications(ss.as_ref())),
                 Err(_) => p.modifications.clone(),
             }
         })
@@ -489,7 +595,7 @@ pub fn write_idparquet_from_scratch<P: AsRef<Path>>(
         }
     }
 
-    commit_staged(&staged)?;
+    commit_staged(&out_dir, &staged)?;
     Ok(out_dir)
 }
 

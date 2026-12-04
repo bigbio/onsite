@@ -105,11 +105,19 @@ fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
                 if p.posterior_error_probability.is_finite() {
                     p.posterior_error_probability
                 } else {
+                    let row_st = p.score_type.to_ascii_lowercase();
+                    let row_is_pep = row_st.is_empty()
+                        || row_st.contains("posterior error")
+                        || row_st == "pep"
+                        || row_st.contains("percolator:pep")
+                        || row_st.contains("ms-gf:pep")
+                        || row_st.contains("ms:1001493")
+                        || row_st.contains("ms:1002056");
                     p.additional_scores
                         .iter()
                         .find(|a| a.score_name == score_type)
                         .map(|a| a.score_value)
-                        .unwrap_or(p.score)
+                        .unwrap_or(if row_is_pep { p.score } else { f64::NAN })
                 }
             } else {
                 p.additional_scores

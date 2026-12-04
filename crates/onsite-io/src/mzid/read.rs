@@ -129,12 +129,7 @@ impl MzidReadState {
                 .or_else(|| attr_str(e, b"name"))
                 .unwrap_or_default();
             if !loc.is_empty() && loc != "UNKNOWN" {
-                let file_name = Path::new(&loc)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(loc);
-                self.spectra_data_locations.insert(id, file_name);
+                self.spectra_data_locations.insert(id, loc);
             }
         }
     }
@@ -463,12 +458,12 @@ impl MzidReadState {
                     .unwrap_or(f64::NAN)
             };
 
-            let (protein_accessions, mut is_decoy) =
+            let (protein_accessions, has_resolved_evidence, mut is_decoy) =
                 resolve_sii_evidences(&sii.pev_refs, &self.pevs);
             let mut meta_by_name: HashMap<&str, &str> = HashMap::new();
             for mv in &sii.metavalues {
                 meta_by_name.insert(mv.name.as_str(), mv.value.as_str());
-                if mv.name == "target_decoy" {
+                if mv.name == "target_decoy" && !has_resolved_evidence {
                     is_decoy = mv.value.trim().eq_ignore_ascii_case("decoy");
                 }
             }
@@ -630,7 +625,7 @@ fn parse_sii_attrs(e: &BytesStart<'_>) -> PendingSii {
 fn resolve_sii_evidences(
     pev_refs: &[String],
     pevs: &HashMap<String, ParsedPev>,
-) -> (Vec<ProteinEvidence>, bool) {
+) -> (Vec<ProteinEvidence>, bool, bool) {
     let mut saw_target = false;
     let mut saw_decoy = false;
     let mut protein_accessions = Vec::with_capacity(pev_refs.len());
@@ -652,7 +647,11 @@ fn resolve_sii_evidences(
             }
         }
     }
-    (protein_accessions, saw_decoy && !saw_target)
+    (
+        protein_accessions,
+        saw_target || saw_decoy,
+        saw_decoy && !saw_target,
+    )
 }
 
 fn resolve_sii_score(sii: &PendingSii, meta_by_name: &HashMap<&str, &str>) -> (String, f64, bool) {
@@ -683,6 +682,12 @@ fn resolve_sii_score(sii: &PendingSii, meta_by_name: &HashMap<&str, &str>) -> (S
                 .find(|a| a.score_name.eq_ignore_ascii_case(hint_st))
             {
                 score = add.score_value;
+            } else if let Some(&raw) = meta_by_name.get(hint_st.as_str()) {
+                if let Ok(v) = raw.parse::<f64>() {
+                    if v.is_finite() {
+                        score = v;
+                    }
+                }
             }
         }
     } else if score_type == "PSM-level search engine specific statistic" {
@@ -761,8 +766,8 @@ fn build_peptidoform_and_mods(
     let len = seq_bytes.len();
 
     let mut unlocalized: Vec<String> = Vec::new();
-    let mut nterm: Option<String> = None;
-    let mut cterm: Option<String> = None;
+    let mut nterm_tags: Vec<String> = Vec::new();
+    let mut cterm_tags: Vec<String> = Vec::new();
     let mut per_res: HashMap<usize, Vec<String>> = HashMap::new();
 
     let mut mod_order: Vec<String> = Vec::new();
@@ -792,12 +797,12 @@ fn build_peptidoform_and_mods(
             }
             Some(0) => {
                 let (tag, name) = resolve_mod_tag_and_name(db, m, None);
-                nterm = Some(tag.clone());
+                nterm_tags.push(tag.clone());
                 push_mod_entry(&tag, &name, "N-term.0".to_string());
             }
             Some(loc) if loc > len => {
                 let (tag, name) = resolve_mod_tag_and_name(db, m, None);
-                cterm = Some(tag.clone());
+                cterm_tags.push(tag.clone());
                 push_mod_entry(&tag, &name, format!("C-term.{}", len + 1));
             }
             Some(loc) => {
@@ -817,10 +822,13 @@ fn build_peptidoform_and_mods(
         out.push_str(tag);
         out.push_str("]?");
     }
-    if let Some(tag) = nterm {
-        out.push('[');
-        out.push_str(&tag);
-        out.push_str("]-");
+    if !nterm_tags.is_empty() {
+        for tag in &nterm_tags {
+            out.push('[');
+            out.push_str(tag);
+            out.push(']');
+        }
+        out.push('-');
     }
     for (i, &b) in seq_bytes.iter().enumerate() {
         out.push(b as char);
@@ -832,10 +840,13 @@ fn build_peptidoform_and_mods(
             }
         }
     }
-    if let Some(tag) = cterm {
-        out.push_str("-[");
-        out.push_str(&tag);
-        out.push(']');
+    if !cterm_tags.is_empty() {
+        out.push('-');
+        for tag in &cterm_tags {
+            out.push('[');
+            out.push_str(tag);
+            out.push(']');
+        }
     }
 
     let mod_entries: Vec<ModificationEntry> = mod_order
@@ -945,6 +956,16 @@ pub fn read_mzid<P: AsRef<Path>>(
                     let raw = e.as_ref();
                     let decoded = unescape(raw).unwrap_or(std::borrow::Cow::Borrowed(raw));
                     append_seq_text(&mut state, &decoded);
+                }
+            }
+            Event::GeneralRef(e) => {
+                if state.in_pep_seq || state.in_dbseq_seq {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        let mut char_buf = [0u8; 4];
+                        append_seq_text(&mut state, ch.encode_utf8(&mut char_buf));
+                    } else if let Some(ent) = quick_xml::escape::resolve_xml_entity(e.as_ref()) {
+                        append_seq_text(&mut state, ent);
+                    }
                 }
             }
             Event::CData(e) => {

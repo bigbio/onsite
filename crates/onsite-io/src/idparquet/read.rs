@@ -92,6 +92,22 @@ impl<'a> PsmColumns<'a> {
         let sequence = str_at_any(self.seq, row);
         let pf = str_at_any(self.pf, row);
         let peptidoform = if pf.is_empty() { sequence.clone() } else { pf };
+        let mut psm_metavalues = self
+            .psm_mv
+            .map(|c| extract_metavalues(c, row))
+            .unwrap_or_default();
+        let mut search_rank: Option<i32> = None;
+        psm_metavalues.retain(|mv| {
+            if mv.name == "onsite:search_rank" {
+                if let Ok(r) = mv.value.trim().parse::<i32>() {
+                    if r > 0 {
+                        search_rank = Some(r);
+                    }
+                }
+                return false;
+            }
+            true
+        });
         PsmRecord {
             row_index: row,
             sequence,
@@ -113,12 +129,9 @@ impl<'a> PsmColumns<'a> {
             score_type: str_at_any(self.score_type, row),
             higher_score_better: bool_at_any(self.higher, row, true),
             hit_index: i32_at_any(self.hit_idx, row, 0),
-            search_rank: None,
+            search_rank,
             peptide_identification_index: i32_at_any(self.pep_idx, row, row as i32),
-            psm_metavalues: self
-                .psm_mv
-                .map(|c| extract_metavalues(c, row))
-                .unwrap_or_default(),
+            psm_metavalues,
             spectrum_metavalues: self
                 .spec_mv
                 .map(|c| extract_metavalues(c, row))

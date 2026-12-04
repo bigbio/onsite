@@ -143,7 +143,7 @@ fn write_idxml_body<W: Write>(
 
         write_run_header(w, &sp_id, main_score_type, main_hsb, &prot_list)?;
 
-        let mut groups: BTreeMap<(i32, &str, bool), Vec<&PsmRecord>> = BTreeMap::new();
+        let mut groups: BTreeMap<(&str, i32, &str, bool), Vec<&PsmRecord>> = BTreeMap::new();
         for &psm in run_psms {
             let st = if psm.score_type.is_empty() {
                 "score"
@@ -152,6 +152,7 @@ fn write_idxml_body<W: Write>(
             };
             groups
                 .entry((
+                    psm.reference_file_name.as_str(),
                     psm.peptide_identification_index,
                     st,
                     psm.higher_score_better,
@@ -294,6 +295,18 @@ fn write_peptide_identification<W: Write>(
         write_peptide_hit(w, hit, st, acc_to_id)?;
     }
 
+    let has_spectra_data = first
+        .spectrum_metavalues
+        .iter()
+        .any(|m| m.name == "spectra_data" && !m.value.trim().is_empty());
+    if !has_spectra_data && !first.reference_file_name.trim().is_empty() {
+        writeln!(
+            w,
+            "\t\t\t<UserParam type=\"string\" name=\"spectra_data\" value=\"{}\"/>",
+            clean_xml_escape(first.reference_file_name.trim()),
+        )?;
+    }
+
     for mv in &first.spectrum_metavalues {
         if mv.name.is_empty() || mv.name == "spectrum_reference" {
             continue;
@@ -375,12 +388,16 @@ fn write_peptide_hit<W: Write>(
         )?;
         written_names.insert(score_type);
     }
+    let has_finite_meta_pep = hit
+        .psm_metavalues
+        .iter()
+        .rev()
+        .find(|m| m.name == "percolator_pep")
+        .and_then(|m| m.value.trim().parse::<f64>().ok())
+        .is_some_and(|v| v.is_finite());
     if hit.posterior_error_probability.is_finite()
         && !score_type.eq_ignore_ascii_case("Posterior Error Probability")
-        && !hit
-            .psm_metavalues
-            .iter()
-            .any(|m| m.name == "percolator_pep")
+        && !has_finite_meta_pep
     {
         writeln!(
             w,

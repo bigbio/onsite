@@ -160,11 +160,44 @@ struct ExtractedPsm {
 
 type PsmIdentityKey = (String, String, i32, String, String);
 
+fn normalize_run_id(run_id: &str) -> String {
+    let trimmed = run_id.trim();
+    if trimmed.is_empty() || trimmed == "run1" || trimmed == "SP_0" {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalize_ref_file(ref_file: &str) -> String {
+    let trimmed = ref_file.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lc = trimmed.to_ascii_lowercase();
+    if lc.ends_with(".idxml")
+        || lc.ends_with(".mzid")
+        || lc.ends_with(".mzidentml")
+        || lc.ends_with(".idparquet")
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
 impl ExtractedPsm {
-    fn shared_key(&self) -> PsmIdentityKey {
+    fn shared_key(&self, include_run: bool, include_ref_file: bool) -> PsmIdentityKey {
         (
-            self.run_id.clone(),
-            self.ref_file.clone(),
+            if include_run {
+                normalize_run_id(&self.run_id)
+            } else {
+                String::new()
+            },
+            if include_ref_file {
+                normalize_ref_file(&self.ref_file)
+            } else {
+                String::new()
+            },
             self.pid_idx,
             self.spectrum_ref.clone(),
             self.unmod_seq.clone(),
@@ -246,12 +279,22 @@ pub fn compute_decoy_flr(
             }
     };
 
+    let include_run = !extracted.is_empty()
+        && extracted
+            .iter()
+            .all(|(_, recs)| recs.iter().all(|r| !normalize_run_id(&r.run_id).is_empty()));
+    let include_ref_file = !extracted.is_empty()
+        && extracted.iter().all(|(_, recs)| {
+            recs.iter()
+                .all(|r| !normalize_ref_file(&r.ref_file).is_empty())
+        });
+
     let mut keep_refs: Option<HashSet<PsmIdentityKey>> = None;
     for (_, recs) in &extracted {
         let refs: HashSet<PsmIdentityKey> = recs
             .iter()
             .filter(|r| passes_ident(r))
-            .map(ExtractedPsm::shared_key)
+            .map(|r| r.shared_key(include_run, include_ref_file))
             .collect();
         keep_refs = Some(match keep_refs {
             None => refs,
@@ -268,7 +311,7 @@ pub fn compute_decoy_flr(
 
         let in_isect: Vec<&ExtractedPsm> = after_ident
             .into_iter()
-            .filter(|r| keep_refs.contains(&r.shared_key()))
+            .filter(|r| keep_refs.contains(&r.shared_key(include_run, include_ref_file)))
             .collect();
         let n_in_intersection = in_isect.len();
 

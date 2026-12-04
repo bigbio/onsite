@@ -204,6 +204,12 @@ impl ReadState {
                 pep_val = hit.score;
             }
 
+            let mut ref_file = self.reference_file_name.clone();
+            for mv in &pid.spectrum_metavalues {
+                if mv.name == "spectra_data" && !mv.value.trim().is_empty() {
+                    ref_file = mv.value.trim().to_string();
+                }
+            }
             let protein_accessions = resolve_protein_evidences(&hit, &self.prot_id_to_acc);
             let row_index = self.psms.len();
             self.psms.push(PsmRecord {
@@ -216,7 +222,7 @@ impl ReadState {
                 is_decoy,
                 calculated_mz,
                 observed_mz: pid.observed_mz,
-                reference_file_name: self.reference_file_name.clone(),
+                reference_file_name: ref_file,
                 scan,
                 rt: pid.rt,
                 spectrum_reference: pid.spectrum_reference.clone(),

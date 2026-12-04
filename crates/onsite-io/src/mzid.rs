@@ -107,6 +107,8 @@ pub(crate) fn score_type_to_cv(score_type: &str) -> (&'static str, &'static str)
         ("MS:1002053", "MS-GF:EValue")
     } else if lc.contains("comet") && lc.contains("expect") {
         ("MS:1002257", "Comet:expectation value")
+    } else if lc.contains("sequest") && lc.contains("xcorr") {
+        ("MS:1001155", "SEQUEST:xcorr")
     } else if lc.contains("xcorr") {
         ("MS:1002252", "Comet:xcorr")
     } else if lc.contains("mascot") && lc.contains("expect") {

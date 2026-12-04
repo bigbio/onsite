@@ -12,7 +12,10 @@ use crate::idxml::{
     clean_xml_escape, create_xml_temp_file, sanitize_float_str, sanitize_xml_float,
 };
 
-use super::{score_type_to_cv, to_mzid_xsd_type, MzidError, META_HSB_HINT, META_SCORE_TYPE_HINT};
+use super::{
+    classify_score_cv, score_type_to_cv, to_mzid_xsd_type, MzidError, META_HSB_HINT,
+    META_SCORE_TYPE_HINT,
+};
 
 struct DbSeqEntry {
     id: String,
@@ -40,7 +43,7 @@ struct SpectraDataEntry {
 }
 
 type SearchModKey = (u32, String, i64, char, u8);
-type PeptideEntry = (String, String, Option<PeptideSequence>);
+type PeptideEntry = (String, String, Option<PeptideSequence>, Vec<String>);
 type CollectedPeptides = (
     HashMap<String, String>,
     Vec<PeptideEntry>,
@@ -157,7 +160,7 @@ fn collect_spectra_data(psms: &[PsmRecord]) -> (Vec<SpectraDataEntry>, HashMap<S
             } else if psm.scan >= 0 {
                 format!("scan={}", psm.scan)
             } else {
-                "index=0".to_string()
+                "spectrum=0".to_string()
             };
             let (acc, name) = detect_spectrum_id_format(&sample_spec_id);
             ref_file_to_sdat.insert(key.clone(), id.clone());
@@ -297,8 +300,23 @@ fn collect_peptides(psms: &[PsmRecord], db: &ModDb) -> CollectedPeptides {
                     }
                 }
             }
+            let unlocalized: Vec<String> = psm
+                .modifications
+                .iter()
+                .flat_map(|m| {
+                    let label = if !m.name.is_empty() {
+                        m.name.clone()
+                    } else {
+                        m.accession.clone()
+                    };
+                    m.positions
+                        .iter()
+                        .filter(|pos| pos.position.eq_ignore_ascii_case("Unknown.0"))
+                        .map(move |_| label.clone())
+                })
+                .collect();
             pf_to_pepid.insert(psm.peptidoform.clone(), pep_id.clone());
-            pep_entries.push((pep_id, psm.sequence.clone(), parsed));
+            pep_entries.push((pep_id, psm.sequence.clone(), parsed, unlocalized));
         }
     }
     (pf_to_pepid, pep_entries, search_mods)
@@ -426,7 +444,7 @@ fn write_sequence_collection<W: Write>(
         writeln!(w, "\t</DBSequence>")?;
     }
 
-    for (pep_id, fallback_seq, parsed_opt) in &data.pep_entries {
+    for (pep_id, fallback_seq, parsed_opt, unlocalized) in &data.pep_entries {
         let unmod = parsed_opt
             .as_ref()
             .map(|s| s.unmodified_string())
@@ -439,16 +457,19 @@ fn write_sequence_collection<W: Write>(
         )?;
         if let Some(seq) = parsed_opt {
             if let Some(ref m) = seq.nterm_mod {
-                write_mzid_mod(w, db, 0, None, m)?;
+                write_mzid_mod(w, db, Some(0), None, m)?;
             }
             for (idx, mopt) in seq.residue_mods.iter().enumerate() {
                 if let Some(ref m) = mopt {
-                    write_mzid_mod(w, db, idx + 1, Some(seq.residues[idx] as char), m)?;
+                    write_mzid_mod(w, db, Some(idx + 1), Some(seq.residues[idx] as char), m)?;
                 }
             }
             if let Some(ref m) = seq.cterm_mod {
-                write_mzid_mod(w, db, seq.residues.len() + 1, None, m)?;
+                write_mzid_mod(w, db, Some(seq.residues.len() + 1), None, m)?;
             }
+        }
+        for m in unlocalized {
+            write_mzid_mod(w, db, None, None, m)?;
         }
         writeln!(w, "\t</Peptide>")?;
     }
@@ -638,7 +659,7 @@ fn write_analysis_data<W: Write>(
         } else if first.scan >= 0 {
             format!("scan={}", first.scan)
         } else {
-            format!("index={sir_counter}")
+            format!("spectrum={sir_counter}")
         };
 
         writeln!(
@@ -759,9 +780,12 @@ fn write_sii_item<W: Write>(
         }
     }
 
+    let cv_default_hsb = classify_score_cv(cv_acc).map(|(_, hsb, _, _)| hsb);
+    let hsb_differs = cv_default_hsb.is_some_and(|def| def != psm.higher_score_better);
     let need_primary_hint = (cv_acc == "MS:1001143"
         && st != "PSM-level search engine specific statistic")
-        || emitted_cv_accs.len() > 1;
+        || emitted_cv_accs.len() > 1
+        || hsb_differs;
     if need_primary_hint {
         writeln!(
             w,
@@ -791,12 +815,14 @@ fn write_sii_item<W: Write>(
         )?;
         written_names.insert(st);
     }
-    if psm.posterior_error_probability.is_finite()
-        && cv_acc != "MS:1001493"
-        && !psm
-            .psm_metavalues
-            .iter()
-            .any(|m| m.name == "percolator_pep")
+    let has_finite_meta_pep = psm
+        .psm_metavalues
+        .iter()
+        .rev()
+        .find(|m| m.name == "percolator_pep")
+        .and_then(|m| m.value.trim().parse::<f64>().ok())
+        .is_some_and(|v| v.is_finite());
+    if psm.posterior_error_probability.is_finite() && cv_acc != "MS:1001493" && !has_finite_meta_pep
     {
         writeln!(
             w,
@@ -850,7 +876,7 @@ fn write_sii_item<W: Write>(
 fn write_mzid_mod<W: Write>(
     w: &mut W,
     db: &ModDb,
-    location: usize,
+    location: Option<usize>,
     residue: Option<char>,
     mod_name: &str,
 ) -> Result<(), std::io::Error> {
@@ -864,7 +890,10 @@ fn write_mzid_mod<W: Write>(
     let is_decoy_mod = mod_name.contains("PhosphoDecoy")
         || entry.is_some_and(|e| e.unimod_num == Some(99913) || e.short_name == "PhosphoDecoy");
 
-    write!(w, "\t\t<Modification location=\"{}\"", location)?;
+    write!(w, "\t\t<Modification")?;
+    if let Some(loc) = location {
+        write!(w, " location=\"{loc}\"")?;
+    }
     if let Some(aa) = residue {
         write!(w, " residues=\"{}\"", aa)?;
     }
