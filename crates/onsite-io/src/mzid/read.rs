@@ -960,7 +960,7 @@ pub fn read_mzid<P: AsRef<Path>>(
             }
             Event::GeneralRef(e) => {
                 if state.in_pep_seq || state.in_dbseq_seq {
-                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                    if let Some(ch) = e.resolve_char_ref()? {
                         let mut char_buf = [0u8; 4];
                         append_seq_text(&mut state, ch.encode_utf8(&mut char_buf));
                     } else if let Some(ent) = quick_xml::escape::resolve_xml_entity(e.as_ref()) {

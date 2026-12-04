@@ -176,6 +176,7 @@ cython_debug/
 
 # Rust workspace
 !/Cargo.lock
+!/crates/onsite-py/Cargo.lock
 /target/
 crates/*/target/
 *.abi3.so

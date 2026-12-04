@@ -55,6 +55,7 @@ pub struct IdParquetDataset {
     pub psms: Vec<PsmRecord>,
     pub proteins: Vec<ProteinRecord>,
     pub(crate) companion_snapshots: HashMap<String, Vec<u8>>,
+    pub(crate) psms_fingerprint: Option<(u64, Option<std::time::SystemTime>)>,
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);

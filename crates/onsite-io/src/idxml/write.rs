@@ -143,19 +143,20 @@ fn write_idxml_body<W: Write>(
 
         write_run_header(w, &sp_id, main_score_type, main_hsb, &prot_list)?;
 
-        let mut groups: BTreeMap<(&str, i32, &str, bool), Vec<&PsmRecord>> = BTreeMap::new();
+        let mut groups: BTreeMap<(&str, i32, String), Vec<&PsmRecord>> = BTreeMap::new();
         for &psm in run_psms {
-            let st = if psm.score_type.is_empty() {
-                "score"
+            let eff_spec_ref = if !psm.spectrum_reference.trim().is_empty() {
+                psm.spectrum_reference.trim().to_string()
+            } else if psm.scan >= 0 {
+                format!("scan={}", psm.scan)
             } else {
-                psm.score_type.as_str()
+                String::new()
             };
             groups
                 .entry((
                     psm.reference_file_name.as_str(),
                     psm.peptide_identification_index,
-                    st,
-                    psm.higher_score_better,
+                    eff_spec_ref,
                 ))
                 .or_default()
                 .push(psm);
@@ -295,20 +296,20 @@ fn write_peptide_identification<W: Write>(
         write_peptide_hit(w, hit, st, acc_to_id)?;
     }
 
-    let has_spectra_data = first
-        .spectrum_metavalues
-        .iter()
-        .any(|m| m.name == "spectra_data" && !m.value.trim().is_empty());
-    if !has_spectra_data && !first.reference_file_name.trim().is_empty() {
+    let ref_file_trimmed = first.reference_file_name.trim();
+    if !ref_file_trimmed.is_empty() {
         writeln!(
             w,
             "\t\t\t<UserParam type=\"string\" name=\"spectra_data\" value=\"{}\"/>",
-            clean_xml_escape(first.reference_file_name.trim()),
+            clean_xml_escape(ref_file_trimmed),
         )?;
     }
 
     for mv in &first.spectrum_metavalues {
-        if mv.name.is_empty() || mv.name == "spectrum_reference" {
+        if mv.name.is_empty()
+            || mv.name == "spectrum_reference"
+            || (!ref_file_trimmed.is_empty() && mv.name == "spectra_data")
+        {
             continue;
         }
         let xml_type = to_idxml_param_type(&mv.value_type);

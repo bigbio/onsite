@@ -6,20 +6,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, BooleanArray, Float32Array, Float64Builder, Int64Array, LargeListBuilder,
-    LargeStringArray, LargeStringBuilder, ListArray, ListBuilder, StringArray, StringBuilder,
-    StructArray, StructBuilder,
+    Array, BooleanArray, Float32Array, Float64Array, Float64Builder, Int32Array, Int64Array,
+    LargeListBuilder, LargeStringArray, LargeStringBuilder, ListArray, ListBuilder, StringArray,
+    StringBuilder, StructArray, StructBuilder,
 };
+use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Fields, Schema};
 use arrow::record_batch::RecordBatch;
 use base64::Engine;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use onsite_core::chemistry::PeptideSequence;
-use onsite_core::psm::{MetaValue, ProteinEvidence, ProteinRecord, PsmRecord};
+use onsite_core::psm::{
+    AdditionalScore, MetaValue, ModPosition, ModificationEntry, ProteinEvidence, ProteinRecord,
+    PsmRecord,
+};
 use onsite_io::mzml::MzmlError;
 use onsite_io::{
-    read_identifications, read_idparquet, write_identifications, IdDataset, IdFormat, SpectrumStore,
+    read_identifications, read_idparquet, write_identifications, write_idparquet_updated,
+    IdDataset, IdFormat, SpectrumStore,
 };
 use parquet::arrow::ArrowWriter;
 
@@ -866,6 +871,516 @@ fn test_idparquet_extension_fields_companion_snapshot_and_minimal_schema() {
         .downcast_ref::<StringArray>()
         .unwrap();
     assert_eq!(custom_col.value(0), "keep-me");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mzml_scan_only_and_zstd_unsupported_error() {
+    assert_eq!(
+        onsite_io::mzml::extract_scan_number("controllerType=0 controllerNumber=1 scan=42"),
+        Some(42)
+    );
+    assert_eq!(onsite_io::mzml::extract_scan_number("index=42"), None);
+    assert_eq!(onsite_io::mzml::extract_scan_number("spectrum=42"), None);
+    assert_eq!(onsite_io::mzml::extract_scan_number("mysubscan=42"), None);
+
+    let dir = temp_dir("mzml_zstd");
+    let zstd_path = dir.join("zstd.mzML");
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<mzML>
+  <run><spectrumList count="1">
+    <spectrum index="0" id="scan=1" defaultArrayLength="2">
+      <cvParam accession="MS:1000511" name="ms level" value="2"/>
+      <binaryDataArrayList count="2">
+        <binaryDataArray>
+          <cvParam accession="MS:1000523" name="64-bit float"/>
+          <cvParam accession="MS:1003780" name="zstd compression"/>
+          <cvParam accession="MS:1000514" name="m/z array"/>
+          <binary>KLUv/QBYAAA=</binary>
+        </binaryDataArray>
+        <binaryDataArray>
+          <cvParam accession="MS:1000523" name="64-bit float"/>
+          <cvParam accession="MS:1000576" name="no compression"/>
+          <cvParam accession="MS:1000515" name="intensity array"/>
+          <binary>AAAAAAAAAAAAAAAAAAAAAA==</binary>
+        </binaryDataArray>
+      </binaryDataArrayList>
+    </spectrum>
+  </spectrumList></run>
+</mzML>"#;
+    fs::write(&zstd_path, xml).unwrap();
+    match SpectrumStore::from_mzml(&zstd_path, Some(2)) {
+        Err(MzmlError::UnsupportedEncoding(code)) => assert_eq!(code, "MS:1003780"),
+        other => panic!("expected UnsupportedEncoding(MS:1003780), got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_idparquet_relocation_no_ghost_site_search_rank_and_stale_inplace() {
+    let dir = temp_dir("idpq_cr_fixes");
+
+    // 1. Relocating Phospho S.2 -> S.4 must NOT restore S.2, while keeping Unknown.0 and custom non-ModDb mod.
+    let mut psm = PsmRecord {
+        row_index: 0,
+        sequence: "ESKSSPR".to_string(),
+        peptidoform: "ES[UNIMOD:21]KSSPR".to_string(),
+        modifications: vec![
+            ModificationEntry {
+                name: "Phospho".to_string(),
+                accession: "UNIMOD:21".to_string(),
+                positions: vec![ModPosition {
+                    position: "S.2".to_string(),
+                    scores: Some(0.9),
+                }],
+            },
+            ModificationEntry {
+                name: "Phospho".to_string(),
+                accession: "UNIMOD:21".to_string(),
+                positions: vec![ModPosition {
+                    position: "Unknown.0".to_string(),
+                    scores: None,
+                }],
+            },
+            ModificationEntry {
+                name: "CustomLabTag".to_string(),
+                accession: "CUSTOM:1".to_string(),
+                positions: vec![ModPosition {
+                    position: "K.3".to_string(),
+                    scores: None,
+                }],
+            },
+        ],
+        precursor_charge: 2,
+        posterior_error_probability: 0.01,
+        is_decoy: false,
+        calculated_mz: 400.0,
+        observed_mz: 400.0,
+        reference_file_name: "rep1.mzML".to_string(),
+        scan: 10,
+        rt: 100.0,
+        spectrum_reference: "scan=10".to_string(),
+        score: 0.01,
+        score_type: "PEP".to_string(),
+        higher_score_better: false,
+        hit_index: 0,
+        search_rank: Some(3),
+        peptide_identification_index: 0,
+        psm_metavalues: Vec::new(),
+        spectrum_metavalues: Vec::new(),
+        run_identifier: "run1".to_string(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+    let psm_omitted = PsmRecord {
+        row_index: 1,
+        scan: 11,
+        spectrum_reference: "scan=11".to_string(),
+        search_rank: Some(4),
+        ..psm.clone()
+    };
+
+    let src_dir = dir.join("src.idparquet");
+    let ds = IdDataset {
+        format: IdFormat::IdParquet,
+        source_path: src_dir.clone(),
+        psms: vec![psm.clone(), psm_omitted.clone()],
+        proteins: Vec::new(),
+        source_idparquet: None,
+    };
+    write_identifications(&src_dir, &ds, &ds.psms).unwrap();
+
+    let loaded = read_idparquet(&src_dir).unwrap();
+    assert_eq!(loaded.psms[0].search_rank, Some(3));
+    assert_eq!(loaded.psms[1].search_rank, Some(4));
+
+    // Relocate row 0 from S.2 -> S.4 and omit row 1 from updated_psms.
+    psm.peptidoform = "ESKS[UNIMOD:21]SPR".to_string();
+    psm.score_type = "PhosphoScore".to_string();
+    psm.psm_metavalues
+        .push(MetaValue::string("AScore_site_scores", "{4: 32.5}"));
+    let upd_dir = dir.join("upd.idparquet");
+    write_idparquet_updated(&upd_dir, &loaded, &[psm]).unwrap();
+
+    let reloaded = read_idparquet(&upd_dir).unwrap();
+    assert_eq!(reloaded.psms[0].peptidoform, "ESKS[UNIMOD:21]SPR");
+    let phospho_positions: Vec<&str> = reloaded.psms[0]
+        .modifications
+        .iter()
+        .filter(|m| m.accession == "UNIMOD:21")
+        .flat_map(|m| m.positions.iter().map(|p| p.position.as_str()))
+        .collect();
+    assert!(phospho_positions.contains(&"S.4"));
+    assert!(phospho_positions.contains(&"Unknown.0"));
+    assert!(
+        !phospho_positions.contains(&"S.2"),
+        "relocated Phospho must NOT ghost-restore old site S.2: {phospho_positions:?}"
+    );
+    assert!(reloaded.psms[0]
+        .modifications
+        .iter()
+        .any(|m| m.accession == "CUSTOM:1" && m.positions.iter().any(|p| p.position == "K.3")));
+    // Explicit search_rank survives write_idparquet_updated for both updated and omitted rows.
+    assert_eq!(reloaded.psms[0].search_rank, Some(3));
+    assert_eq!(reloaded.psms[1].search_rank, Some(4));
+
+    // 2. Stale in-place update detection: replace src_dir with a new generation then try updating from stale handle.
+    let ds_gen_b = IdDataset {
+        format: IdFormat::IdParquet,
+        source_path: src_dir.clone(),
+        psms: vec![psm_omitted],
+        proteins: vec![ProteinRecord {
+            accession: "NEW_GEN_B".to_string(),
+            score: 0.0,
+            rank: 0,
+            sequence: String::new(),
+            description: String::new(),
+            is_decoy: false,
+            run_identifier: "run1".to_string(),
+        }],
+        source_idparquet: None,
+    };
+    write_identifications(&src_dir, &ds_gen_b, &ds_gen_b.psms).unwrap();
+    assert!(
+        write_idparquet_updated(&src_dir, &loaded, &loaded.psms).is_err(),
+        "stale in-place update must be rejected when source generation changed"
+    );
+    let after_reject = read_identifications(&src_dir).unwrap();
+    assert_eq!(after_reject.psms.len(), 1);
+    assert_eq!(after_reject.proteins[0].accession, "NEW_GEN_B");
+
+    // 3. CR #2: Two source UNIMOD:21 entries at S.4 (origin="A", pos_tag="p4") and S.5 (origin="B", pos_tag="p5"):
+    //    (a) When only S.5 survives, rebuilt entry inherits origin="B" and pos_tag="p5" (never origin="A").
+    //    (b) When both S.4 and S.5 survive regrouped into one entry, both pos_tags survive and ambiguous origin is null.
+    let cr2_dir = dir.join("cr2_ext.idparquet");
+    fs::create_dir_all(&cr2_dir).unwrap();
+    let pos_sf = Fields::from(vec![
+        Field::new("position", DataType::Utf8, true),
+        Field::new("scores", DataType::Float64, true),
+        Field::new("pos_tag", DataType::Utf8, true),
+    ]);
+    let pos_ef = Arc::new(Field::new(
+        "element",
+        DataType::Struct(pos_sf.clone()),
+        true,
+    ));
+    let mod_sf = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("accession", DataType::Utf8, true),
+        Field::new("origin", DataType::Utf8, true),
+        Field::new("positions", DataType::List(pos_ef.clone()), true),
+    ]);
+    let mod_ef = Arc::new(Field::new(
+        "element",
+        DataType::Struct(mod_sf.clone()),
+        true,
+    ));
+    let cr2_schema = Arc::new(Schema::new(vec![
+        Field::new("sequence", DataType::Utf8, true),
+        Field::new("peptidoform", DataType::Utf8, true),
+        Field::new("modifications", DataType::List(mod_ef.clone()), true),
+        Field::new("precursor_charge", DataType::Int32, true),
+        Field::new("posterior_error_probability", DataType::Float64, true),
+        Field::new("is_decoy", DataType::Boolean, true),
+        Field::new("calculated_mz", DataType::Float64, true),
+        Field::new("observed_mz", DataType::Float64, true),
+        Field::new("reference_file_name", DataType::Utf8, true),
+        Field::new("scan", DataType::Int32, true),
+        Field::new("rt", DataType::Float64, true),
+        Field::new("spectrum_reference", DataType::Utf8, true),
+        Field::new("score", DataType::Float64, true),
+        Field::new("score_type", DataType::Utf8, true),
+        Field::new("higher_score_better", DataType::Boolean, true),
+        Field::new("hit_index", DataType::Int32, true),
+        Field::new("peptide_identification_index", DataType::Int32, true),
+    ]));
+    // 2 rows, each with 2 UNIMOD:21 entries: entry 0 at S.4 (origin="A", pos_tag="p4"), entry 1 at S.5 (origin="B", pos_tag="p5").
+    let pos_st = StructArray::try_new(
+        pos_sf,
+        vec![
+            Arc::new(StringArray::from(vec!["S.4", "S.5", "S.4", "S.5"])),
+            Arc::new(Float64Array::from(vec![
+                Some(0.8),
+                Some(0.9),
+                Some(0.8),
+                Some(0.9),
+            ])),
+            Arc::new(StringArray::from(vec!["p4", "p5", "p4", "p5"])),
+        ],
+        None,
+    )
+    .unwrap();
+    let pos_list = ListArray::try_new(
+        pos_ef,
+        OffsetBuffer::from_lengths([1usize, 1, 1, 1]),
+        Arc::new(pos_st),
+        None,
+    )
+    .unwrap();
+    let mod_st = StructArray::try_new(
+        mod_sf,
+        vec![
+            Arc::new(StringArray::from(vec!["Phospho"; 4])),
+            Arc::new(StringArray::from(vec!["UNIMOD:21"; 4])),
+            Arc::new(StringArray::from(vec!["A", "B", "A", "B"])),
+            Arc::new(pos_list),
+        ],
+        None,
+    )
+    .unwrap();
+    let mod_list = ListArray::try_new(
+        mod_ef,
+        OffsetBuffer::from_lengths([2usize, 2]),
+        Arc::new(mod_st),
+        None,
+    )
+    .unwrap();
+    let cr2_batch = RecordBatch::try_new(
+        cr2_schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec!["ESKSSPR", "ESKSSPR"])),
+            Arc::new(StringArray::from(vec![
+                "ESKS[UNIMOD:21]S[UNIMOD:21]PR",
+                "ESKS[UNIMOD:21]S[UNIMOD:21]PR",
+            ])),
+            Arc::new(mod_list),
+            Arc::new(Int32Array::from(vec![2, 2])),
+            Arc::new(Float64Array::from(vec![0.01, 0.01])),
+            Arc::new(BooleanArray::from(vec![false, false])),
+            Arc::new(Float64Array::from(vec![400.0, 400.0])),
+            Arc::new(Float64Array::from(vec![400.0, 400.0])),
+            Arc::new(StringArray::from(vec!["r.mzML", "r.mzML"])),
+            Arc::new(Int32Array::from(vec![1, 2])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0])),
+            Arc::new(StringArray::from(vec!["scan=1", "scan=2"])),
+            Arc::new(Float64Array::from(vec![0.01, 0.01])),
+            Arc::new(StringArray::from(vec!["PEP", "PEP"])),
+            Arc::new(BooleanArray::from(vec![false, false])),
+            Arc::new(Int32Array::from(vec![0, 0])),
+            Arc::new(Int32Array::from(vec![0, 1])),
+        ],
+    )
+    .unwrap();
+    let cr2_f = File::create(cr2_dir.join("psms.parquet")).unwrap();
+    let mut cr2_w = ArrowWriter::try_new(cr2_f, cr2_schema, None).unwrap();
+    cr2_w.write(&cr2_batch).unwrap();
+    cr2_w.close().unwrap();
+
+    let cr2_loaded = read_idparquet(&cr2_dir).unwrap();
+    let mut cr2_upd = cr2_loaded.psms.clone();
+    cr2_upd[0].peptidoform = "ESKSS[UNIMOD:21]PR".to_string();
+    cr2_upd[1].peptidoform = "ESKS[UNIMOD:21]S[UNIMOD:21]PR".to_string();
+    let cr2_out = dir.join("cr2_out.idparquet");
+    write_idparquet_updated(&cr2_out, &cr2_loaded, &cr2_upd).unwrap();
+
+    let cr2_reloaded = read_idparquet(&cr2_out).unwrap();
+    let out_mods = cr2_reloaded
+        .batch
+        .column_by_name("modifications")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let out_mod_st = out_mods
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    let out_origins = out_mod_st
+        .column_by_name("origin")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let out_pos_list = out_mod_st
+        .column_by_name("positions")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let out_pos_st = out_pos_list
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    let out_pos_tags = out_pos_st
+        .column_by_name("pos_tag")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    // Row 0 (only S.5 survived): origin == "B" and pos_tag == "p5"
+    assert!(!out_origins.is_null(0) && out_origins.value(0) == "B");
+    assert_eq!(out_pos_tags.value(0), "p5");
+    // Row 1 (S.4 and S.5 regrouped into one entry): origin is null (ambiguous owners), both p4 & p5 preserved!
+    assert!(out_origins.is_null(1));
+    assert_eq!(out_pos_tags.value(1), "p4");
+    assert_eq!(out_pos_tags.value(2), "p5");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_idxml_grouping_spectra_data_and_trimmed_pep() {
+    let dir = temp_dir("idxml_cr_fixes");
+    let make_hit = |spec_ref: &str, scan: i32, rt: f64, st: &str, hit_idx: i32| PsmRecord {
+        row_index: hit_idx as usize,
+        sequence: "ESKSSPR".to_string(),
+        peptidoform: "ESKS[UNIMOD:21]SPR".to_string(),
+        modifications: Vec::new(),
+        precursor_charge: 2,
+        posterior_error_probability: 0.02,
+        is_decoy: false,
+        calculated_mz: 400.0,
+        observed_mz: 400.0 + scan as f64,
+        reference_file_name: "new.mzML".to_string(),
+        scan,
+        rt,
+        spectrum_reference: spec_ref.to_string(),
+        score: 0.02,
+        score_type: st.to_string(),
+        higher_score_better: st == "PhosphoScore",
+        hit_index: hit_idx,
+        search_rank: None,
+        peptide_identification_index: 0,
+        psm_metavalues: vec![MetaValue::string("percolator_pep", " 0.02 ")],
+        spectrum_metavalues: vec![MetaValue::string("spectra_data", "stale_old.mzML")],
+        run_identifier: "run1".to_string(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+
+    // Two hits on SAME scan=10 with different score_type stay in ONE PeptideIdentification;
+    // hit on DIFFERENT scan=11 with same pid_idx=0 gets its OWN PeptideIdentification!
+    let psms = vec![
+        make_hit("scan=10", 10, 111.0, "PhosphoScore", 0),
+        make_hit("scan=10", 10, 111.0, "Posterior Error Probability", 1),
+        make_hit("scan=11", 11, 222.0, "PhosphoScore", 0),
+    ];
+    let ds = IdDataset {
+        format: IdFormat::IdXml,
+        source_path: dir.join("out.idXML"),
+        psms: psms.clone(),
+        proteins: Vec::new(),
+        source_idparquet: None,
+    };
+    let out_xml = dir.join("out.idXML");
+    write_identifications(&out_xml, &ds, &psms).unwrap();
+    let raw = fs::read_to_string(&out_xml).unwrap();
+    assert_eq!(
+        raw.matches("<PeptideIdentification ").count(),
+        2,
+        "must emit 2 PeptideIdentifications (scan=10 grouped, scan=11 separate)"
+    );
+    assert!(!raw.contains("stale_old.mzML"));
+
+    let back = read_identifications(&out_xml).unwrap();
+    assert_eq!(back.psms.len(), 3);
+    assert_eq!(back.psms[0].reference_file_name, "new.mzML");
+    assert_eq!(back.psms[0].spectrum_reference, "scan=10");
+    assert_eq!(back.psms[1].spectrum_reference, "scan=10");
+    assert_eq!(back.psms[2].spectrum_reference, "scan=11");
+    assert!((back.psms[2].rt - 222.0).abs() < 1e-6);
+    assert!((back.psms[0].posterior_error_probability - 0.02).abs() < 1e-9);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mzid_sequest_xcorr_char_ref_error_and_unlocalized_accession() {
+    let dir = temp_dir("mzid_cr_fixes");
+
+    // 1. SEQUEST:xcorr (MS:1001155) solo primary AND additional score alongside Comet:xcorr,
+    //    plus unlocalized Unknown.0 mod resolved via UNIMOD:21 accession despite custom display name.
+    let p_solo = PsmRecord {
+        row_index: 0,
+        sequence: "ESKSSPR".to_string(),
+        peptidoform: "ESKSSPR".to_string(),
+        modifications: vec![ModificationEntry {
+            name: "unlocalized phospho".to_string(),
+            accession: "UNIMOD:21".to_string(),
+            positions: vec![ModPosition {
+                position: "Unknown.0".to_string(),
+                scores: None,
+            }],
+        }],
+        precursor_charge: 2,
+        posterior_error_probability: f64::NAN,
+        is_decoy: false,
+        calculated_mz: 400.0,
+        observed_mz: 400.0,
+        reference_file_name: "rep1.mzML".to_string(),
+        scan: 10,
+        rt: 100.0,
+        spectrum_reference: "scan=10".to_string(),
+        score: 2.75,
+        score_type: "SEQUEST:xcorr".to_string(),
+        higher_score_better: true,
+        hit_index: 0,
+        search_rank: None,
+        peptide_identification_index: 0,
+        psm_metavalues: Vec::new(),
+        spectrum_metavalues: Vec::new(),
+        run_identifier: "run1".to_string(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+    let p_combo = PsmRecord {
+        row_index: 1,
+        scan: 11,
+        spectrum_reference: "scan=11".to_string(),
+        peptide_identification_index: 1,
+        score: 3.1,
+        score_type: "Comet:xcorr".to_string(),
+        additional_scores: vec![AdditionalScore {
+            score_name: "SEQUEST:xcorr".to_string(),
+            score_value: 2.4,
+            higher_better: Some(true),
+        }],
+        modifications: Vec::new(),
+        ..p_solo.clone()
+    };
+
+    let mzid_path = dir.join("sequest.mzid");
+    let ds = IdDataset {
+        format: IdFormat::MzIdentMl,
+        source_path: mzid_path.clone(),
+        psms: vec![p_solo, p_combo],
+        proteins: Vec::new(),
+        source_idparquet: None,
+    };
+    write_identifications(&mzid_path, &ds, &ds.psms).unwrap();
+    let raw = fs::read_to_string(&mzid_path).unwrap();
+    assert!(raw.contains("UNIMOD:21"));
+    assert!(raw.contains("79.966331"));
+
+    let back = read_identifications(&mzid_path).unwrap();
+    assert_eq!(back.psms[0].score_type, "SEQUEST:xcorr");
+    assert!((back.psms[0].score - 2.75).abs() < 1e-6);
+    assert_eq!(back.psms[1].score_type, "Comet:xcorr");
+    assert!(back.psms[1]
+        .additional_scores
+        .iter()
+        .any(|s| s.score_name == "SEQUEST:xcorr" && (s.score_value - 2.4).abs() < 1e-6));
+
+    // 2. Invalid XML character reference &#0; must return Err (not silently drop).
+    let bad_char_ref = dir.join("bad_char_ref.mzid");
+    fs::write(
+        &bad_char_ref,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<MzIdentML xmlns="http://psidev.info/psi/pi/mzIdentML/1.1" version="1.1.0" id="T1">
+  <SequenceCollection>
+    <Peptide id="P1"><PeptideSequence>PEP&#0;TIDE</PeptideSequence></Peptide>
+  </SequenceCollection>
+  <DataCollection><AnalysisData><SpectrumIdentificationList id="SIL_1"/></AnalysisData></DataCollection>
+</MzIdentML>"#,
+    )
+    .unwrap();
+    assert!(
+        read_identifications(&bad_char_ref).is_err(),
+        "invalid &#0; character reference must return Err"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

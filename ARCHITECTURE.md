@@ -39,3 +39,33 @@ the Python reference package.
   with thread count.
 - **Single-pass logging:** Library crates log only through the `log` facade; `onsite-cli`
   installs one locked stderr logger formatted as `[   12.3s] LEVEL stage: message`.
+
+## Documented differences from Python `onsite`
+
+On the bundled `data/` benchmarks (`rep1` and `rep2`), Rust `onsite` achieves 0 peptidoform
+localization differences against the Python reference (`main` with pyOpenMS 3.6.0) on AScore,
+PhosphoRS, and LucXor CID, guarded in CI by `crates/onsite-cli/tests/parity.rs`. The following
+intentional behavioral improvements and edge-case differences are documented explicitly:
+
+- **`onsite all` algorithm score columns:** Rust writes each algorithm's real localization score
+  into `AScore_best_score`, `PhosphoRS_score`, and `Luciphor_delta_score`, and retains
+  `PhosphoRS_site_delta` and `percolator_q_value` metadata. Python `onsite all` previously copied
+  the search-engine PEP into all three fields.
+- **AScore on >40 aa phosphopeptides:** Both implementations leave >40 aa phosphopeptides
+  unscored (`AScore_pep_score = -1.0`), matching the original 40-residue peptide-length bound.
+  Rust omits padded `AScore_N = 1000` site columns rather than claiming certainty on an unscored
+  peptide.
+- **PhosphoRS exact binomial tail:** Rust sums the full exact binomial tail in
+  `phosphors_binomial_tail` rather than truncating terms with `log_term < -50`. At 0.05 Da the
+  difference is ~1e-9; at 0.5 Da site probabilities can differ by up to ~0.025% (site delta up
+  to ~0.19) with zero localization changes.
+- **Per-PSM error handling and exit status:** Missing spectra, unparseable peptidoforms, and
+  unresolved modifications emit `log::warn!` diagnostics, increment `stats.errors`, retain
+  partial scored output on disk, and exit non-zero (exit 1). Python crashes while writing
+  `idParquet` without producing output.
+- **Permutation limits:** Both `PhosphoRSConfig::max_permutations` and
+  `LucXorConfig::max_num_perm` (`--max-num-perm`) default to `0` (unlimited, matching Python).
+  Passing a positive cap enables bounded enumeration with explicit warnings when exceeded.
+- **Binary and extension naming:** The standalone Rust CLI binary is named `onsite` (a drop-in
+  replacement for the Python CLI entrypoint); Python environments that keep the existing Python
+  package can install the native extension as `onsite_rs` from `crates/onsite-py`.

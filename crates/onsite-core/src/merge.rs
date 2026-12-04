@@ -181,7 +181,12 @@ pub fn merge_algorithm_results(
                 }
 
                 push_unique(MetaValue::string("AScore_sequence", &a_rec.peptidoform));
-                push_unique(MetaValue::double("AScore_best_score", a_rec.score));
+                let ascore_best = if a_rec.score_type == "PhosphoScore" {
+                    a_rec.score
+                } else {
+                    -1.0
+                };
+                push_unique(MetaValue::double("AScore_best_score", ascore_best));
                 for mv in &a_rec.psm_metavalues {
                     if mv.name.starts_with("AScore_")
                         && mv.name != "AScore_sequence"
@@ -192,7 +197,12 @@ pub fn merge_algorithm_results(
                 }
 
                 push_unique(MetaValue::string("PhosphoRS_sequence", &p_rec.peptidoform));
-                push_unique(MetaValue::double("PhosphoRS_score", p_rec.score));
+                let phosphors_score = if p_rec.score_type == "PhosphoRSScore" {
+                    p_rec.score
+                } else {
+                    -1.0
+                };
+                push_unique(MetaValue::double("PhosphoRS_score", phosphors_score));
                 for k in [
                     "PhosphoRS_pep_score",
                     "PhosphoRS_site_probs",
@@ -204,7 +214,12 @@ pub fn merge_algorithm_results(
                 }
 
                 push_unique(MetaValue::string("Luciphor_sequence", &l_rec.peptidoform));
-                push_unique(MetaValue::double("Luciphor_delta_score", l_rec.score));
+                let luciphor_delta = if l_rec.score_type == "Luciphor_delta_score" {
+                    l_rec.score
+                } else {
+                    0.0
+                };
+                push_unique(MetaValue::double("Luciphor_delta_score", luciphor_delta));
                 for k in [
                     "Luciphor_pep_score",
                     "Luciphor_global_flr",

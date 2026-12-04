@@ -1,6 +1,7 @@
 # Clean logs
 
-`onsite` writes diagnostic logs to stderr and localization outputs to files.
+`onsite` writes diagnostic logs to stderr, localization outputs to files, and the `decoy-flr`
+summary table to stdout (so `--quiet` still prints the report for pipelines).
 
 ## System
 

@@ -230,7 +230,10 @@ impl ModDb {
                     origin: aa,
                     term_spec: 0,
                     diff_mono: PHOSPHO_MASS,
-                    losses: Vec::new(),
+                    losses: vec![NeutralLoss {
+                        formula: "H3O4P1".to_string(),
+                        mass: H3PO4_MASS,
+                    }],
                 };
                 by_name_origin.insert(key, idx);
                 by_name_origin.insert((entry.id.to_ascii_lowercase(), aa), idx);
@@ -781,6 +784,39 @@ impl PeptideSequence {
         Ok(self.mono_weight_full(charge)? / (charge as f64))
     }
 
+    /// Validate that every modification on this sequence resolves to a known mass.
+    pub fn validate_modifications(&self) -> Result<(), ChemistryError> {
+        if self.residue_mods.len() != self.residues.len() {
+            return Err(ChemistryError::InvalidSyntax(format!(
+                "residue_mods length ({}) does not match residues length ({})",
+                self.residue_mods.len(),
+                self.residues.len()
+            )));
+        }
+        let db = ModDb::global();
+        if let Some(ref m) = self.nterm_mod {
+            if db.diff_mono_mass(m, None).is_none() {
+                return Err(ChemistryError::UnknownModification(m.clone()));
+            }
+        }
+        if let Some(ref m) = self.cterm_mod {
+            if db.diff_mono_mass(m, None).is_none() {
+                return Err(ChemistryError::UnknownModification(m.clone()));
+            }
+        }
+        for (i, mopt) in self.residue_mods.iter().enumerate() {
+            if let Some(ref m) = mopt {
+                if db
+                    .diff_mono_mass(m, Some(self.residues[i] as char))
+                    .is_none()
+                {
+                    return Err(ChemistryError::UnknownModification(m.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Count occurrences of a modification name (exact base match, e.g., `"Phospho"`).
     pub fn count_mod(&self, name: &str) -> usize {
         self.residue_mods
@@ -909,6 +945,19 @@ fn parse_paren_tag(chars: &[char], open_idx: usize) -> Result<(String, usize), C
     ))
 }
 
+fn numeric_mass_tolerance(raw: &str) -> f64 {
+    let decimals = raw
+        .split_once('.')
+        .map(|(_, frac)| {
+            frac.bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count()
+                .min(6)
+        })
+        .unwrap_or(0);
+    (10f64.powi(-(decimals as i32)) * 1.5).clamp(1e-4, 0.05)
+}
+
 fn canonical_mod_short_name(tag: &str, origin: Option<char>) -> String {
     let trimmed = tag.trim();
     if let Some((base, _)) = trimmed.split_once(" (") {
@@ -923,6 +972,32 @@ fn canonical_mod_short_name(tag: &str, origin: Option<char>) -> String {
     if let Some(entry) = db.lookup(trimmed, origin) {
         if !entry.short_name.is_empty() {
             return entry.short_name.clone();
+        }
+    }
+    if trimmed.starts_with('+') || trimmed.starts_with('-') {
+        if let Ok(delta) = trimmed.parse::<f64>() {
+            if delta.is_finite() {
+                let tol = numeric_mass_tolerance(trimmed);
+                if let Some(entry) = db.lookup_by_mass_delta(delta, origin, tol) {
+                    if !entry.short_name.is_empty() && entry.unimod_num != Some(99913) {
+                        return entry.short_name.clone();
+                    }
+                }
+            }
+        }
+    } else if trimmed.contains('.') {
+        if let (Some(aa), Ok(abs_mass)) = (origin, trimmed.parse::<f64>()) {
+            if abs_mass.is_finite() {
+                if let Some(res_mass) = residue_internal_mass(aa as u8) {
+                    let delta = abs_mass - res_mass;
+                    let tol = numeric_mass_tolerance(trimmed);
+                    if let Some(entry) = db.lookup_by_mass_delta(delta, origin, tol) {
+                        if !entry.short_name.is_empty() && entry.unimod_num != Some(99913) {
+                            return entry.short_name.clone();
+                        }
+                    }
+                }
+            }
         }
     }
     trimmed.to_string()

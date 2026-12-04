@@ -11,7 +11,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
-use onsite_core::chemistry::PeptideSequence;
+use onsite_core::chemistry::{ModDb, PeptideSequence};
 use onsite_core::psm::{
     parse_py_site_dict, MetaValue, ModificationEntry, ProteinRecord, PsmRecord,
 };
@@ -105,6 +105,7 @@ fn merge_regenerated_mods(
     if psm.modifications.is_empty() {
         return regenerated;
     }
+    let db = ModDb::global();
     let mut covered_positions: HashSet<String> = HashSet::new();
     for entry in &regenerated {
         for pos in &entry.positions {
@@ -113,21 +114,100 @@ fn merge_regenerated_mods(
     }
     let mut merged = regenerated;
     for orig in &psm.modifications {
-        let missing_positions: Vec<_> = orig
+        let is_managed_mod = orig.accession.eq_ignore_ascii_case("UNIMOD:21")
+            || orig.accession.eq_ignore_ascii_case("UNIMOD:99913")
+            || orig.name.eq_ignore_ascii_case("Phospho")
+            || orig.name.eq_ignore_ascii_case("PhosphoDecoy")
+            || db.lookup(&orig.accession, None).is_some()
+            || db.lookup(&orig.name, None).is_some();
+        let preserved_positions: Vec<_> = orig
             .positions
             .iter()
-            .filter(|p| !covered_positions.contains(&p.position))
+            .filter(|p| {
+                p.position.eq_ignore_ascii_case("Unknown.0")
+                    || (!is_managed_mod && !covered_positions.contains(&p.position))
+            })
             .cloned()
             .collect();
-        if !missing_positions.is_empty() {
+        if !preserved_positions.is_empty() {
             merged.push(ModificationEntry {
                 name: orig.name.clone(),
                 accession: orig.accession.clone(),
-                positions: missing_positions,
+                positions: preserved_positions,
             });
         }
     }
     merged
+}
+
+fn enrich_search_rank_metavalues(psms: &[&PsmRecord]) -> Vec<PsmRecord> {
+    psms.iter()
+        .map(|p| {
+            let mut cloned = (*p).clone();
+            if let Some(r) = cloned.search_rank {
+                if r > 0
+                    && !cloned
+                        .psm_metavalues
+                        .iter()
+                        .any(|m| m.name == "onsite:search_rank")
+                {
+                    cloned.psm_metavalues.push(MetaValue {
+                        name: "onsite:search_rank".to_string(),
+                        value: r.to_string(),
+                        value_type: "int".to_string(),
+                    });
+                }
+            }
+            cloned
+        })
+        .collect()
+}
+
+fn verify_inplace_source_generation(
+    dataset: &IdParquetDataset,
+    out_dir: &Path,
+) -> Result<(), IdParquetError> {
+    if let Some((orig_len, orig_mtime)) = dataset.psms_fingerprint {
+        let cur_meta = fs::metadata(out_dir.join("psms.parquet"))?;
+        let cur_mtime = cur_meta.modified().ok();
+        if cur_meta.len() != orig_len || (orig_mtime.is_some() && cur_mtime != orig_mtime) {
+            return Err(std::io::Error::other(format!(
+                "source idParquet '{}' changed on disk since it was read; aborting in-place update",
+                out_dir.display()
+            ))
+            .into());
+        }
+    }
+    for companion in COMPANION_FILES {
+        let path = out_dir.join(companion);
+        match dataset.companion_snapshots.get(companion) {
+            Some(raw) => {
+                let meta = fs::metadata(&path).map_err(|_| {
+                    std::io::Error::other(format!(
+                        "source companion '{}' removed on disk since read; aborting in-place update",
+                        path.display()
+                    ))
+                })?;
+                if meta.len() != raw.len() as u64 {
+                    return Err(std::io::Error::other(format!(
+                        "source companion '{}' changed on disk since read; aborting in-place update",
+                        path.display()
+                    ))
+                    .into());
+                }
+            }
+            None => {
+                if path.exists() {
+                    return Err(std::io::Error::other(format!(
+                        "unexpected companion '{}' appeared since read; aborting in-place update",
+                        path.display()
+                    ))
+                    .into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn commit_staged(
@@ -263,15 +343,17 @@ fn build_updated_batch(
         new_columns.push(pf_arr);
     }
 
+    let enriched = enrich_search_rank_metavalues(&ordered);
+    let enriched_refs: Vec<&PsmRecord> = enriched.iter().collect();
     if let Ok(mv_idx) = schema.index_of("psm_metavalues") {
         new_columns[mv_idx] = build_metavalues_array(
             schema.field(mv_idx),
-            &ordered,
+            &enriched_refs,
             Some(dataset.batch.column(mv_idx)),
         )?;
     } else {
         let field = default_metavalues_field("psm_metavalues");
-        let arr = build_metavalues_array(&field, &ordered, None)?;
+        let arr = build_metavalues_array(&field, &enriched_refs, None)?;
         out_fields.push(Arc::new(field));
         new_columns.push(arr);
     }
@@ -354,6 +436,9 @@ pub fn write_idparquet_updated<P: AsRef<Path>>(
     fs::create_dir_all(&out_dir)?;
 
     let in_place = same_path(&dataset.source_dir, &out_dir);
+    if in_place {
+        verify_inplace_source_generation(dataset, &out_dir)?;
+    }
     let mut staged = vec![(
         write_parquet_staged(&out_dir, "psms.parquet", out_schema, &out_batch)?,
         out_dir.join("psms.parquet"),
@@ -464,27 +549,8 @@ fn build_scratch_batch(
     parts: &ScratchSchemaParts,
     psms: &[PsmRecord],
 ) -> Result<RecordBatch, IdParquetError> {
-    let enriched_psms: Vec<PsmRecord> = psms
-        .iter()
-        .map(|p| {
-            let mut cloned = p.clone();
-            if let Some(r) = cloned.search_rank {
-                if r > 0
-                    && !cloned
-                        .psm_metavalues
-                        .iter()
-                        .any(|m| m.name == "onsite:search_rank")
-                {
-                    cloned.psm_metavalues.push(MetaValue {
-                        name: "onsite:search_rank".to_string(),
-                        value: r.to_string(),
-                        value_type: "int".to_string(),
-                    });
-                }
-            }
-            cloned
-        })
-        .collect();
+    let raw_refs: Vec<&PsmRecord> = psms.iter().collect();
+    let enriched_psms = enrich_search_rank_metavalues(&raw_refs);
     let refs: Vec<&PsmRecord> = enriched_psms.iter().collect();
     let mods_per_row: Vec<Vec<ModificationEntry>> = psms
         .iter()

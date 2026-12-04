@@ -1,6 +1,8 @@
 # Performance: speed, memory, resources
 
-Speed has priority, never at the cost of numerical parity or determinism.
+Speed has priority, never at the cost of numerical accuracy or determinism. See
+`ARCHITECTURE.md` ("Documented differences from Python `onsite`") for the exact parity
+guarantees and intentional differences guarded by `crates/onsite-cli/tests/parity.rs`.
 
 ## Measure first
 

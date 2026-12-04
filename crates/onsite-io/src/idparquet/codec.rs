@@ -1,5 +1,6 @@
 //! Arrow column reading and construction helpers for `idParquet`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -533,50 +534,64 @@ fn match_modification_source_indices(
                 src_mods.push((idx, str_at_any(src_accs, idx), str_at_any(src_names, idx)));
             }
         }
-        let mut used_mods = vec![false; src_mods.len()];
+        let mut used_pos_global: HashSet<usize> = HashSet::new();
         for m in mods {
-            let found_mod = src_mods
+            let mut candidate_mods: Vec<usize> = src_mods
                 .iter()
-                .enumerate()
-                .position(|(k, (_, acc, name))| {
-                    !used_mods[k] && acc == &m.accession && name == &m.name
-                })
-                .or_else(|| {
-                    src_mods.iter().enumerate().position(|(k, (_, acc, name))| {
-                        !used_mods[k]
-                            && ((!m.accession.is_empty() && acc == &m.accession)
-                                || (!m.name.is_empty() && name == &m.name))
+                .filter(|(_, acc, name)| acc == &m.accession && name == &m.name)
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            if candidate_mods.is_empty() {
+                candidate_mods = src_mods
+                    .iter()
+                    .filter(|(_, acc, name)| {
+                        (!m.accession.is_empty() && acc == &m.accession)
+                            || (!m.name.is_empty() && name == &m.name)
                     })
-                });
-            let src_mod_idx = found_mod.map(|k| {
-                used_mods[k] = true;
-                src_mods[k].0
-            });
-            mod_indices.push(src_mod_idx.map(|i| i as u32));
+                    .map(|(idx, _, _)| *idx)
+                    .collect();
+            }
 
-            let mut src_positions: Vec<(usize, String)> = Vec::new();
-            if let (Some(mi), Some((pos_ranges, pos_st))) = (src_mod_idx, src_pos_flat) {
-                let (ps, pe) = pos_ranges.get(mi).copied().unwrap_or((0, 0));
-                let pcol = pos_st.column_by_name("position");
-                for pi in ps..pe {
-                    if !pos_st.is_null(pi) {
-                        src_positions.push((pi, str_at_any(pcol, pi)));
+            let mut matched_mod_owners: Vec<usize> = Vec::new();
+            for pos in &m.positions {
+                let mut found_pi: Option<(usize, usize)> = None;
+                if let Some((pos_ranges, pos_st)) = src_pos_flat {
+                    let pcol = pos_st.column_by_name("position");
+                    'search: for &mi in &candidate_mods {
+                        let (ps, pe) = pos_ranges.get(mi).copied().unwrap_or((0, 0));
+                        for pi in ps..pe {
+                            if !pos_st.is_null(pi)
+                                && !used_pos_global.contains(&pi)
+                                && str_at_any(pcol, pi) == pos.position
+                            {
+                                found_pi = Some((mi, pi));
+                                break 'search;
+                            }
+                        }
                     }
                 }
-            }
-            let mut used_pos = vec![false; src_positions.len()];
-            for pos in &m.positions {
-                let found_pos = src_positions
-                    .iter()
-                    .enumerate()
-                    .position(|(k, (_, pstr))| !used_pos[k] && pstr == &pos.position);
-                if let Some(k) = found_pos {
-                    used_pos[k] = true;
-                    pos_indices.push(Some(src_positions[k].0 as u32));
+                if let Some((owner_mi, pi)) = found_pi {
+                    used_pos_global.insert(pi);
+                    matched_mod_owners.push(owner_mi);
+                    pos_indices.push(Some(pi as u32));
                 } else {
                     pos_indices.push(None);
                 }
             }
+
+            let chosen_mod = if candidate_mods.len() == 1 {
+                Some(candidate_mods[0] as u32)
+            } else if matched_mod_owners.len() == m.positions.len() {
+                matched_mod_owners.first().and_then(|&first_owner| {
+                    matched_mod_owners
+                        .iter()
+                        .all(|&o| o == first_owner)
+                        .then_some(first_owner as u32)
+                })
+            } else {
+                None
+            };
+            mod_indices.push(chosen_mod);
         }
     }
     (

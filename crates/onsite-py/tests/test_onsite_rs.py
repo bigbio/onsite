@@ -27,6 +27,22 @@ def test_chemistry_and_theoretical_spectrum():
     assert mzs == sorted(mzs)
     assert any("H3O4P1" in name or "H3PO4" in name for _, name, _ in ions)
 
+    # Charge 3+ ions must use OpenMS "+++" suffix rather than "+3"
+    ions3 = onsite_rs.theoretical_spectrum("ESKS[UNIMOD:21]SPRPTAEK", max_charge=3, add_losses=False)
+    assert any(name.endswith("+++") for _, name, _ in ions3)
+    assert not any("+3" in name for _, name, _ in ions3)
+
+    # Mass-delta phospho notation must resolve and score identically to UNIMOD:21
+    ions_ref = onsite_rs.theoretical_spectrum("ASPEPTIDES[UNIMOD:21]K", max_charge=1, add_losses=False)
+    a_delta = onsite_rs.score_ascore(
+        "AS[+79.966331]PEPTIDESK",
+        2,
+        [m for m, _, _ in ions_ref],
+        [1000.0] * len(ions_ref),
+    )
+    assert a_delta["scored"] is True
+    assert a_delta["localized_peptidoform"] == "ASPEPTIDES[UNIMOD:21]K"
+
 
 def test_in_memory_ascore_and_phosphors():
     true_pf = "ASPEPTIDES[UNIMOD:21]K"

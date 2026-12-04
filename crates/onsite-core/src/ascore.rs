@@ -76,6 +76,10 @@ impl AScore {
     }
 
     /// Compute AScore localization for a single peptide sequence against an MS2 spectrum.
+    ///
+    /// Peptides exceeding `config.max_peptide_length` (default 40, when non-zero) are returned
+    /// unscored (`scored = false`, `best_ascore = -1.0`, no `AScore_N` entries) rather than
+    /// fabricating padded `1000.0` confidence scores.
     pub fn compute(&self, seq: &PeptideSequence, real_spectrum: &Spectrum) -> AScoreResult {
         let regular_in = seq.count_mod("Phospho");
         let decoy_in = seq.count_mod("PhosphoDecoy");
@@ -613,8 +617,15 @@ where
             let orig_pf = psm.peptidoform.clone();
             let seq = match PeptideSequence::parse(&orig_pf) {
                 Ok(s) => s,
-                Err(_) => return (out, false, false, true),
+                Err(err) => {
+                    log::warn!(target: "ascore", "failed to parse peptidoform '{orig_pf}': {err}");
+                    return (out, false, false, true);
+                }
             };
+            if let Err(err) = seq.validate_modifications() {
+                log::warn!(target: "ascore", "skipping PSM '{orig_pf}' with unresolved modification: {err}");
+                return (out, false, false, true);
+            }
             let orig_openms = seq.to_openms_string();
 
             let has_phospho = seq.count_mod("Phospho") > 0 || seq.count_mod("PhosphoDecoy") > 0;

@@ -193,7 +193,6 @@ fn resolve_modeling_threshold(config: &LucXorConfig, score_type: &str, all_score
 
 enum PrepareOutcome {
     Ready(Box<PreparedPsm>),
-    Skipped,
     Error,
 }
 
@@ -218,11 +217,24 @@ where
         .par_iter()
         .enumerate()
         .map(|(idx, psm)| {
-            let Ok(seq) = PeptideSequence::parse(&psm.peptidoform) else {
-                return PrepareOutcome::Error;
+            let seq = match PeptideSequence::parse(&psm.peptidoform) {
+                Ok(s) => s,
+                Err(err) => {
+                    log::warn!(
+                        target: "lucxor",
+                        "failed to parse peptidoform '{}': {err}",
+                        psm.peptidoform
+                    );
+                    return PrepareOutcome::Error;
+                }
             };
-            if config.max_peptide_length > 0 && seq.len() > config.max_peptide_length {
-                return PrepareOutcome::Skipped;
+            if let Err(err) = seq.validate_modifications() {
+                log::warn!(
+                    target: "lucxor",
+                    "skipping PSM '{}' with unresolved modification: {err}",
+                    psm.peptidoform
+                );
+                return PrepareOutcome::Error;
             }
             let orig_openms = seq.to_openms_string();
             let Some(spec_raw) = lookup_spectrum(psm) else {
@@ -280,7 +292,7 @@ where
                 charge: p.charge,
                 spectrum: &p.spectrum,
             }),
-            PrepareOutcome::Skipped | PrepareOutcome::Error => None,
+            PrepareOutcome::Error => None,
         })
         .collect();
 
@@ -343,7 +355,6 @@ where
             let mut out = psm.clone();
             let prep = match &prepared[idx] {
                 PrepareOutcome::Ready(p) => p,
-                PrepareOutcome::Skipped => return (out, false, false),
                 PrepareOutcome::Error => return (out, false, true),
             };
 
@@ -422,6 +433,71 @@ where
     Ok((out_psms, stats))
 }
 
+fn generate_round1_combos(
+    prep: &PreparedPsm,
+    real_sites: &[usize],
+    decoy_sites: &[usize],
+    config: &LucXorConfig,
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let n = prep.seq.len();
+    let num_mods = prep.num_rps;
+    let perm_limit = if config.max_num_perm == 0 {
+        usize::MAX
+    } else {
+        config.max_num_perm
+    };
+    let real_combos = match combinations_bounded(real_sites, num_mods, perm_limit) {
+        Some(c) => c,
+        None => {
+            log::warn!(
+                target: "lucxor",
+                "skipping peptide '{}' ({} real sites, {} mods): exceeds max_num_perm={}",
+                prep.seq.unmodified_string(),
+                real_sites.len(),
+                num_mods,
+                config.max_num_perm
+            );
+            Vec::new()
+        }
+    };
+    let decoy_combos = if !prep.is_unambiguous {
+        match combinations_bounded(decoy_sites, num_mods, perm_limit) {
+            Some(c) => c,
+            None if config.max_num_perm > 0 && decoy_sites.len() >= num_mods => {
+                log::warn!(
+                    target: "lucxor",
+                    "subsampling decoy permutations for '{}' to max_num_perm={}",
+                    prep.seq.unmodified_string(),
+                    config.max_num_perm
+                );
+                let mut rng = crate::lucxor::config::SimpleRng::new(
+                    config.seed ^ (n as u64).wrapping_mul(0x9e37_79b9),
+                );
+                let mut seen: HashSet<Vec<usize>> =
+                    HashSet::with_capacity(config.max_num_perm.min(4096));
+                let mut sampled = Vec::with_capacity(config.max_num_perm.min(4096));
+                let max_attempts = config.max_num_perm.saturating_mul(4).min(100_000);
+                for _ in 0..max_attempts {
+                    if sampled.len() >= config.max_num_perm {
+                        break;
+                    }
+                    let mut idx = rng.sample_indices(decoy_sites.len(), num_mods);
+                    idx.sort_unstable();
+                    let combo: Vec<usize> = idx.into_iter().map(|i| decoy_sites[i]).collect();
+                    if seen.insert(combo.clone()) {
+                        sampled.push(combo);
+                    }
+                }
+                sampled
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    (real_combos, decoy_combos)
+}
+
 fn score_psm_round1(
     prep: &PreparedPsm,
     charge_model: &ChargeModel,
@@ -479,37 +555,8 @@ fn score_psm_round1(
         };
     }
 
-    let real_combos =
-        combinations_bounded(&real_sites, num_mods, config.max_num_perm).unwrap_or_default();
-    let decoy_combos = if !prep.is_unambiguous {
-        match combinations_bounded(&decoy_sites, num_mods, config.max_num_perm) {
-            Some(c) => c,
-            None if config.max_num_perm > 0 && decoy_sites.len() >= num_mods => {
-                let mut rng = crate::lucxor::config::SimpleRng::new(
-                    config.seed ^ (n as u64).wrapping_mul(0x9e37_79b9),
-                );
-                let mut seen: HashSet<Vec<usize>> =
-                    HashSet::with_capacity(config.max_num_perm.min(4096));
-                let mut sampled = Vec::with_capacity(config.max_num_perm.min(4096));
-                let max_attempts = config.max_num_perm.saturating_mul(4).min(100_000);
-                for _ in 0..max_attempts {
-                    if sampled.len() >= config.max_num_perm {
-                        break;
-                    }
-                    let mut idx = rng.sample_indices(decoy_sites.len(), num_mods);
-                    idx.sort_unstable();
-                    let combo: Vec<usize> = idx.into_iter().map(|i| decoy_sites[i]).collect();
-                    if seen.insert(combo.clone()) {
-                        sampled.push(combo);
-                    }
-                }
-                sampled
-            }
-            None => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
+    let (real_combos, decoy_combos) =
+        generate_round1_combos(prep, &real_sites, &decoy_sites, config);
 
     let score_combo = |sites: &[usize], is_decoy: bool| -> f64 {
         let tol = if is_decoy {

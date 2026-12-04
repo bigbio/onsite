@@ -96,13 +96,8 @@ fn format_ion_name(series: IonSeries, ordinal: usize, loss: Option<&str>, charge
         s.push('-');
         s.push_str(l);
     }
-    if charge == 1 {
+    for _ in 0..charge.max(0) {
         s.push('+');
-    } else if charge == 2 {
-        s.push_str("++");
-    } else if charge > 2 {
-        s.push('+');
-        s.push_str(&charge.to_string());
     }
     s
 }

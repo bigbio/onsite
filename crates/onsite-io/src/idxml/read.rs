@@ -189,7 +189,7 @@ impl ReadState {
                 if mv.name == "target_decoy" {
                     is_decoy = mv.value.trim().eq_ignore_ascii_case("decoy");
                 } else if mv.name == "percolator_pep" {
-                    if let Ok(v) = mv.value.parse::<f64>() {
+                    if let Ok(v) = mv.value.trim().parse::<f64>() {
                         if v.is_finite() {
                             pep_val = v;
                         }

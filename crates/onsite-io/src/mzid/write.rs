@@ -304,11 +304,14 @@ fn collect_peptides(psms: &[PsmRecord], db: &ModDb) -> CollectedPeptides {
                 .modifications
                 .iter()
                 .flat_map(|m| {
-                    let label = if !m.name.is_empty() {
-                        m.name.clone()
-                    } else {
-                        m.accession.clone()
-                    };
+                    let label =
+                        if !m.accession.is_empty() && db.lookup(&m.accession, None).is_some() {
+                            m.accession.clone()
+                        } else if !m.name.is_empty() {
+                            m.name.clone()
+                        } else {
+                            m.accession.clone()
+                        };
                     m.positions
                         .iter()
                         .filter(|pos| pos.position.eq_ignore_ascii_case("Unknown.0"))

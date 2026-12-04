@@ -17,7 +17,7 @@ use onsite_core::lucxor::models::KdeTable;
 use onsite_core::lucxor::run_lucxor_batch;
 use onsite_core::lucxor::spectrum::LucXorSpectrum;
 use onsite_core::merge::merge_algorithm_results;
-use onsite_core::phosphors::{compute_phosphors, PhosphoRSConfig};
+use onsite_core::phosphors::{compute_phosphors, run_phosphors_batch, PhosphoRSConfig};
 use onsite_core::psm::{parse_py_site_dict, MetaValue, PsmRecord};
 use onsite_core::spectrum::{generate_theoretical_spectrum, Peak, Spectrum, TheoSpecConfig};
 use onsite_core::stats::{binomial_p_ge, combinations_bounded, ln_gamma};
@@ -581,4 +581,310 @@ fn test_ascore_multithread_determinism() {
         assert_eq!(a.psm_metavalues, b.psm_metavalues);
     }
     let _ = BTreeMap::<usize, f64>::new();
+}
+
+#[test]
+fn test_mass_delta_mod_resolution_and_scoring() {
+    let pf_unimod = "[UNIMOD:1]-ESKS[UNIMOD:21]SPRPTAEK";
+    let pf_delta = "[+42.010565]-ESKS[+79.966331]SPRPTAEK";
+    let pf_short = "ESKS[+79.97]SPRPTAEK";
+
+    let s_u = PeptideSequence::parse(pf_unimod).unwrap();
+    let s_d = PeptideSequence::parse(pf_delta).unwrap();
+    let s_s = PeptideSequence::parse(pf_short).unwrap();
+    assert_eq!(s_u.to_openms_string(), s_d.to_openms_string());
+    assert_eq!(s_d.count_mod("Phospho"), 1);
+    assert_eq!(s_s.count_mod("Phospho"), 1);
+    assert!(s_d.validate_modifications().is_ok());
+
+    let ions = generate_theoretical_spectrum(&s_u, &TheoSpecConfig::default()).unwrap();
+    let spec = make_spectrum_with_peaks(
+        ions.iter()
+            .map(|i| Peak {
+                mz: i.mz,
+                intensity: 1000.0,
+            })
+            .collect(),
+        Some(2),
+        s_u.precursor_mz(2).ok(),
+    );
+    let psm_delta = make_psm(
+        0,
+        "[+42.010565]-ES[+79.966331]KSSPRPTAEK",
+        2,
+        0.001,
+        "PEP",
+        false,
+        0.001,
+        "scan=1",
+        "r1.mzML",
+    );
+    let (a_out, a_stats) = run_ascore_batch(
+        std::slice::from_ref(&psm_delta),
+        |_| Some(&spec),
+        &AScoreConfig::default(),
+    );
+    assert_eq!(a_stats.phospho, 1);
+    assert_eq!(a_stats.errors, 0);
+    assert_eq!(a_out[0].peptidoform, pf_unimod);
+
+    let (p_out, p_stats) =
+        run_phosphors_batch(&[psm_delta], |_| Some(&spec), &PhosphoRSConfig::default());
+    assert_eq!(p_stats.phospho, 1);
+    assert_eq!(p_stats.errors, 0);
+    assert_eq!(p_out[0].peptidoform, pf_unimod);
+}
+
+#[test]
+fn test_phosphodecoy_neutral_losses_all_residues_and_charge3_ion_names() {
+    let cfg = TheoSpecConfig {
+        min_charge: 1,
+        max_charge: 3,
+        add_losses: true,
+        ..Default::default()
+    };
+    let seq_a = PeptideSequence::parse("PEPA(PhosphoDecoy)TIDEK").unwrap();
+    let seq_e = PeptideSequence::parse("PEPE(PhosphoDecoy)TIDEK").unwrap();
+    let seq_k = PeptideSequence::parse("PEPK(PhosphoDecoy)TIDEK").unwrap();
+    let ions_a = generate_theoretical_spectrum(&seq_a, &cfg).unwrap();
+    let ions_e = generate_theoretical_spectrum(&seq_e, &cfg).unwrap();
+    let ions_k = generate_theoretical_spectrum(&seq_k, &cfg).unwrap();
+
+    let count_h3po4 = |ions: &[onsite_core::spectrum::TheoreticalIon]| {
+        ions.iter().filter(|i| i.name.contains("-H3O4P1")).count()
+    };
+    assert!(count_h3po4(&ions_a) > 0);
+    assert_eq!(count_h3po4(&ions_e), count_h3po4(&ions_a));
+    assert_eq!(count_h3po4(&ions_k), count_h3po4(&ions_a));
+
+    assert!(ions_a.iter().any(|i| i.name.ends_with("+++")));
+    assert!(!ions_a.iter().any(|i| i.name.contains("+3")));
+}
+
+#[test]
+fn test_unknown_modification_increments_errors() {
+    let seq = PeptideSequence::parse("E[NotAMod]SKS[UNIMOD:21]SPRPTAEK").unwrap();
+    assert!(seq.validate_modifications().is_err());
+
+    let dummy_spec = make_spectrum_with_peaks(
+        vec![Peak {
+            mz: 200.0,
+            intensity: 100.0,
+        }],
+        Some(2),
+        Some(500.0),
+    );
+    let psm_bad1 = make_psm(
+        0,
+        "E[NotAMod]SKS[UNIMOD:21]SPRPTAEK",
+        2,
+        0.001,
+        "PEP",
+        false,
+        0.001,
+        "scan=1",
+        "r1.mzML",
+    );
+    let psm_bad2 = make_psm(
+        1,
+        "ES[UNIMOD:999999]KS[UNIMOD:21]K",
+        2,
+        0.001,
+        "PEP",
+        false,
+        0.001,
+        "scan=2",
+        "r1.mzML",
+    );
+
+    let (_, a_stats) = run_ascore_batch(
+        &[psm_bad1.clone(), psm_bad2.clone()],
+        |_| Some(&dummy_spec),
+        &AScoreConfig::default(),
+    );
+    assert_eq!(a_stats.errors, 2);
+
+    let (_, p_stats) = run_phosphors_batch(
+        &[psm_bad1, psm_bad2],
+        |_| Some(&dummy_spec),
+        &PhosphoRSConfig::default(),
+    );
+    assert_eq!(p_stats.errors, 2);
+}
+
+#[test]
+fn test_unlimited_default_permutations_and_long_lucxor_scoring() {
+    assert_eq!(PhosphoRSConfig::default().max_permutations, 0);
+    assert_eq!(LucXorConfig::default().max_num_perm, 0);
+
+    // 18 Ser residues with 6 Phospho = C(18, 6) = 18,564 isoforms (> old 16,384 cap).
+    let pf_many =
+        "S[UNIMOD:21]S[UNIMOD:21]S[UNIMOD:21]S[UNIMOD:21]S[UNIMOD:21]S[UNIMOD:21]SSSSSSSSSSSSK";
+    let seq_many = PeptideSequence::parse(pf_many).unwrap();
+    let ions_many = generate_theoretical_spectrum(&seq_many, &TheoSpecConfig::default()).unwrap();
+    let spec_many = make_spectrum_with_peaks(
+        ions_many
+            .iter()
+            .take(8)
+            .map(|i| Peak {
+                mz: i.mz,
+                intensity: 1000.0,
+            })
+            .collect(),
+        Some(2),
+        seq_many.precursor_mz(2).ok(),
+    );
+    let psm_many = make_psm(
+        0, pf_many, 2, 0.001, "PEP", false, 0.001, "scan=1", "r1.mzML",
+    );
+    let (p_out, p_stats) = run_phosphors_batch(
+        &[psm_many],
+        |_| Some(&spec_many),
+        &PhosphoRSConfig::default(),
+    );
+    assert_eq!(p_stats.phospho, 1);
+    assert_ne!(p_out[0].get_meta("PhosphoRS_pep_score"), Some("-1.0"));
+
+    // Peptide > 40 aa must still be scored by LucXor (matching Python).
+    let long_pf = "AS[UNIMOD:21]TGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGK";
+    assert!(PeptideSequence::parse(long_pf).unwrap().len() > 40);
+    let short_pf = "ASPEPTIDES[UNIMOD:21]K";
+    let seq_short = PeptideSequence::parse(short_pf).unwrap();
+    let ions_short = generate_theoretical_spectrum(&seq_short, &TheoSpecConfig::default()).unwrap();
+    let spec_short = make_spectrum_with_peaks(
+        ions_short
+            .iter()
+            .map(|i| Peak {
+                mz: i.mz,
+                intensity: 1000.0,
+            })
+            .collect(),
+        Some(2),
+        seq_short.precursor_mz(2).ok(),
+    );
+    let mut psms: Vec<PsmRecord> = (0..12)
+        .map(|i| {
+            make_psm(
+                i,
+                short_pf,
+                2,
+                0.001,
+                "PEP",
+                false,
+                0.001,
+                &format!("scan={}", i + 1),
+                "r1.mzML",
+            )
+        })
+        .collect();
+    psms.push(make_psm(
+        12, long_pf, 2, 0.001, "PEP", false, 0.001, "scan=99", "r1.mzML",
+    ));
+    let lcfg = LucXorConfig {
+        min_num_psms_model: 10,
+        modeling_score_threshold: Some(0.5),
+        max_peptide_length: 40,
+        ..Default::default()
+    };
+    let (l_out, _) = run_lucxor_batch(&psms, |_| Some(&spec_short), &lcfg).unwrap();
+    assert!(
+        l_out[12].get_meta("Luciphor_pep_score").is_some(),
+        "LucXor must score >40 aa peptides like Python"
+    );
+
+    // merge_algorithm_results must not leak untouched search-engine score into algorithm score metas.
+    let base = make_psm(
+        0,
+        short_pf,
+        2,
+        0.005,
+        "Posterior Error Probability",
+        false,
+        0.005,
+        "scan=1",
+        "r1.mzML",
+    );
+    let base_slice = std::slice::from_ref(&base);
+    let (merged, _) = merge_algorithm_results(base_slice, base_slice, base_slice, base_slice);
+    assert_eq!(
+        merged[0]
+            .get_meta("AScore_best_score")
+            .and_then(|v| v.parse::<f64>().ok()),
+        Some(-1.0)
+    );
+    assert_eq!(
+        merged[0]
+            .get_meta("PhosphoRS_score")
+            .and_then(|v| v.parse::<f64>().ok()),
+        Some(-1.0)
+    );
+    assert_eq!(
+        merged[0]
+            .get_meta("Luciphor_delta_score")
+            .and_then(|v| v.parse::<f64>().ok()),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn test_decoy_flr_preserves_acquisition_identity_and_rejects_ambiguous_matches() {
+    let make_scored = |idx: usize, run: &str, file: &str, scan: &str, decoy: bool, tool: &str| {
+        let mut p = make_psm(
+            idx,
+            "S[UNIMOD:21]TAK",
+            2,
+            0.001,
+            "PEP",
+            decoy,
+            0.001,
+            scan,
+            file,
+        );
+        p.run_identifier = run.to_string();
+        p.peptide_identification_index = idx as i32;
+        p.psm_metavalues
+            .push(MetaValue::double("percolator_q_value", 0.001));
+        p.psm_metavalues.push(MetaValue::string(tool, "{1: 25.0}"));
+        p
+    };
+
+    // Blank excluded decoy or blank record at another scan must NOT cause R1/F1 and R2/F2 to match!
+    let mut a_r1 = make_scored(0, "R1", "F1.mzML", "scan=1", false, "AScore_site_scores");
+    a_r1.peptide_identification_index = 0;
+    let a_decoy_blank = make_scored(99, "", "", "scan=99", true, "AScore_site_scores");
+    let a_shared_blank = make_scored(2, "", "", "scan=2", false, "AScore_site_scores");
+
+    let mut p_r2 = make_scored(0, "R2", "F2.mzML", "scan=1", false, "PhosphoRS_site_probs");
+    p_r2.peptide_identification_index = 0;
+    let p_shared_blank = make_scored(2, "", "", "scan=2", false, "PhosphoRS_site_probs");
+
+    let res = compute_decoy_flr(
+        &[
+            (
+                LocalizationTool::Ascore,
+                &[a_r1.clone(), a_decoy_blank, a_shared_blank],
+            ),
+            (LocalizationTool::Phosphors, &[p_r2.clone(), p_shared_blank]),
+        ],
+        Some(0.01),
+        false,
+    );
+    assert_eq!(res[&LocalizationTool::Ascore].n_in_intersection, 1);
+    assert_eq!(res[&LocalizationTool::Phosphors].n_in_intersection, 1);
+
+    // Ambiguous match: Tool A has both R1/F1 and R2/F2 on scan=1 while Tool B has blank identity -> rejected!
+    let mut a_r2 = make_scored(0, "R2", "F2.mzML", "scan=1", false, "AScore_site_scores");
+    a_r2.peptide_identification_index = 0;
+    let mut p_blank_ambig = make_scored(0, "", "", "scan=1", false, "PhosphoRS_site_probs");
+    p_blank_ambig.peptide_identification_index = 0;
+    let ambig = compute_decoy_flr(
+        &[
+            (LocalizationTool::Ascore, &[a_r1, a_r2]),
+            (LocalizationTool::Phosphors, &[p_blank_ambig]),
+        ],
+        Some(0.01),
+        false,
+    );
+    assert_eq!(ambig[&LocalizationTool::Ascore].n_in_intersection, 0);
+    assert_eq!(ambig[&LocalizationTool::Phosphors].n_in_intersection, 0);
 }

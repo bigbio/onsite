@@ -36,10 +36,6 @@ fn read_concatenated_from_file(file: File) -> Result<(SchemaRef, RecordBatch), I
     Ok((schema, batch))
 }
 
-fn read_concatenated_batch(path: &Path) -> Result<(SchemaRef, RecordBatch), IdParquetError> {
-    read_concatenated_from_file(File::open(path)?)
-}
-
 struct PsmColumns<'a> {
     seq: Option<&'a ArrayRef>,
     pf: Option<&'a ArrayRef>,
@@ -157,7 +153,12 @@ impl<'a> PsmColumns<'a> {
 /// Load all PSMs from an `idParquet` directory while retaining the full source Arrow batch.
 pub fn read_idparquet<P: AsRef<Path>>(path: P) -> Result<IdParquetDataset, IdParquetError> {
     let (dir, psms_path) = resolve_idparquet_path(path)?;
-    let (schema, batch) = read_concatenated_batch(&psms_path)?;
+    let psms_file = File::open(&psms_path)?;
+    let psms_fingerprint = psms_file
+        .metadata()
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    let (schema, batch) = read_concatenated_from_file(psms_file)?;
 
     let n_rows = batch.num_rows();
     if n_rows > 0
@@ -195,6 +196,7 @@ pub fn read_idparquet<P: AsRef<Path>>(path: P) -> Result<IdParquetDataset, IdPar
         psms,
         proteins,
         companion_snapshots,
+        psms_fingerprint,
     })
 }
 

@@ -26,6 +26,9 @@ struct Cli {
     /// Enable debug-level diagnostic logging.
     #[arg(long = "verbose", short = 'v', global = true, default_value_t = false)]
     verbose: bool,
+    /// Legacy alias for `--verbose` kept for compatibility with Python `onsite`.
+    #[arg(long = "debug", global = true, default_value_t = false, hide = true)]
+    debug: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -62,7 +65,7 @@ enum Commands {
 }
 
 /// Rewrite legacy single-dash multi-character flags (`-in`, `-id`, `-out`) to GNU long flags
-/// so existing Python `onsite` invocations work unchanged.
+/// for compatibility with existing CLI scripts.
 fn normalize_legacy_args() -> Vec<String> {
     let mut past_sep = false;
     std::env::args()
@@ -105,7 +108,10 @@ fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse_from(normalize_legacy_args());
-    logging::init(logging::level_from_flags(cli.quiet, cli.verbose));
+    logging::init(logging::level_from_flags(
+        cli.quiet,
+        cli.verbose || cli.debug,
+    ));
     match dispatch(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

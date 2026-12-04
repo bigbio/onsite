@@ -316,7 +316,7 @@ fn run_phosphors(
     decoy_mass = 79.966331,
     max_charge_state = 5,
     max_peptide_length = 40,
-    max_num_perm = 16384,
+    max_num_perm = 0,
     modeling_score_threshold = None,
     scoring_threshold = 0.0,
     min_num_psms_model = 50,
@@ -364,9 +364,6 @@ fn run_lucxor(
         return Err(PyValueError::new_err(format!(
             "max_charge_state must be in 1..={MAX_CHARGE} (got {max_charge_state})"
         )));
-    }
-    if max_num_perm == 0 {
-        return Err(PyValueError::new_err("max_num_perm must be >= 1"));
     }
     if min_num_psms_model < 2 {
         return Err(PyValueError::new_err(format!(

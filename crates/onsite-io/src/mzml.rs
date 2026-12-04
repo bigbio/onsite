@@ -208,7 +208,10 @@ fn apply_cv_param(
                 "MS:1000574" => b.compression = Compression::Zlib,
                 "MS:1000576" => b.compression = Compression::None,
                 "MS:1002312" | "MS:1002313" | "MS:1002314" | "MS:1002746" | "MS:1002747"
-                | "MS:1002748" | "MS:1000519" | "MS:1000520" | "MS:1000522" => {
+                | "MS:1002748" | "MS:1003088" | "MS:1003089" | "MS:1003090" | "MS:1003780"
+                | "MS:1003781" | "MS:1003782" | "MS:1003783" | "MS:1003784" | "MS:1003785"
+                | "MS:1003786" | "MS:1003787" | "MS:1003788" | "MS:1003789" | "MS:1000519"
+                | "MS:1000520" | "MS:1000522" => {
                     b.unsupported_encoding = Some(cv.accession.clone());
                 }
                 _ => {}
@@ -647,25 +650,25 @@ fn index_spectra(spectra: Vec<Spectrum>, ms_level_filter: Option<u8>) -> Spectru
     }
 }
 
-/// Extract scan number from mzML nativeID requiring a word boundary before `scan=`/`spectrum=`/`index=`
-/// (so `basescan=123` does not falsely match).
+/// Extract scan number from mzML nativeID requiring a word boundary before `scan=`
+/// (matching OpenMS `SpectrumLookup` / Python `id_io.py`; `index=` and `spectrum=` are
+/// kept in their own nativeID space rather than colliding with 1-based scan numbers).
 pub fn extract_scan_number(native_id: &str) -> Option<i32> {
-    for key in ["scan=", "spectrum=", "index="] {
-        let mut search_from = 0;
-        while let Some(rel) = native_id[search_from..].find(key) {
-            let pos = search_from + rel;
-            let boundary_ok = pos == 0
-                || (!native_id.as_bytes()[pos - 1].is_ascii_alphanumeric()
-                    && native_id.as_bytes()[pos - 1] != b'_');
-            if boundary_ok {
-                let rest = &native_id[pos + key.len()..];
-                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                if let Ok(v) = digits.parse::<i32>() {
-                    return Some(v);
-                }
+    let key = "scan=";
+    let mut search_from = 0;
+    while let Some(rel) = native_id[search_from..].find(key) {
+        let pos = search_from + rel;
+        let boundary_ok = pos == 0
+            || (!native_id.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                && native_id.as_bytes()[pos - 1] != b'_');
+        if boundary_ok {
+            let rest = &native_id[pos + key.len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<i32>() {
+                return Some(v);
             }
-            search_from = pos + key.len();
         }
+        search_from = pos + key.len();
     }
     None
 }

@@ -37,7 +37,7 @@ impl Default for PhosphoRSConfig {
             add_neutral_losses: false,
             add_decoys: false,
             enable_peak_depth_optimization: true,
-            max_permutations: 16384,
+            max_permutations: 0,
         }
     }
 }
@@ -164,8 +164,12 @@ pub fn getp_style(n_peaks: usize, w_mz: f64, tol_da: f64) -> f64 {
     p.clamp(0.0, 1.0)
 }
 
-/// Descending cumulative probability `P(X >= k)` for `X ~ Binomial(n, p)`,
-/// matching `phosphors.py::binomial_tail_probability`.
+/// Exact descending cumulative probability `P(X >= k)` for `X ~ Binomial(n, p)`.
+///
+/// Sums the full exact binomial tail rather than truncating terms with `log_term < -50`
+/// (as `onsite/phosphors/phosphors.py::binomial_tail_probability` does); differences are
+/// ~1e-9 at 0.05 Da and up to ~0.025% in site probability at 0.5 Da without changing
+/// localization calls.
 pub fn phosphors_binomial_tail(k: usize, n: usize, p: f64) -> f64 {
     if k == 0 {
         return 1.0;
@@ -648,7 +652,22 @@ pub fn compute_phosphors(
         ));
     }
 
-    let combos = combinations_bounded(&potential_sites, num_mods, config.max_permutations)?;
+    let perm_limit = if config.max_permutations == 0 {
+        usize::MAX
+    } else {
+        config.max_permutations
+    };
+    let Some(combos) = combinations_bounded(&potential_sites, num_mods, perm_limit) else {
+        log::warn!(
+            target: "phosphors",
+            "skipping peptide '{}' ({} candidate sites, {} mods): exceeds max_permutations={}",
+            seq.unmodified_string(),
+            potential_sites.len(),
+            num_mods,
+            config.max_permutations
+        );
+        return None;
+    };
     if combos.is_empty() {
         return None;
     }
@@ -922,8 +941,15 @@ where
             let orig_pf = psm.peptidoform.clone();
             let seq = match PeptideSequence::parse(&orig_pf) {
                 Ok(s) => s,
-                Err(_) => return (out, false, false, true),
+                Err(err) => {
+                    log::warn!(target: "phosphors", "failed to parse peptidoform '{orig_pf}': {err}");
+                    return (out, false, false, true);
+                }
             };
+            if let Err(err) = seq.validate_modifications() {
+                log::warn!(target: "phosphors", "skipping PSM '{orig_pf}' with unresolved modification: {err}");
+                return (out, false, false, true);
+            }
             let orig_openms = seq.to_openms_string();
 
             if !has_localizable_phospho(&seq) {

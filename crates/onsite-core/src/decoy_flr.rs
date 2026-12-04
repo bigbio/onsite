@@ -158,7 +158,8 @@ struct ExtractedPsm {
     q_value: Option<f64>,
 }
 
-type PsmIdentityKey = (String, String, i32, String, String);
+type BasePsmKey = (i32, String, String);
+type AcqIdentity = (String, String);
 
 fn normalize_run_id(run_id: &str) -> String {
     let trimmed = run_id.trim();
@@ -186,23 +187,88 @@ fn normalize_ref_file(ref_file: &str) -> String {
 }
 
 impl ExtractedPsm {
-    fn shared_key(&self, include_run: bool, include_ref_file: bool) -> PsmIdentityKey {
+    fn base_key(&self) -> BasePsmKey {
         (
-            if include_run {
-                normalize_run_id(&self.run_id)
-            } else {
-                String::new()
-            },
-            if include_ref_file {
-                normalize_ref_file(&self.ref_file)
-            } else {
-                String::new()
-            },
             self.pid_idx,
             self.spectrum_ref.clone(),
             self.unmod_seq.clone(),
         )
     }
+
+    fn acq_identity(&self) -> AcqIdentity {
+        (
+            normalize_run_id(&self.run_id),
+            normalize_ref_file(&self.ref_file),
+        )
+    }
+}
+
+fn refine_acq(acc: &AcqIdentity, cand: &AcqIdentity) -> Option<AcqIdentity> {
+    let run = if acc.0.is_empty() {
+        cand.0.clone()
+    } else if cand.0.is_empty() || acc.0 == cand.0 {
+        acc.0.clone()
+    } else {
+        return None;
+    };
+    let file = if acc.1.is_empty() {
+        cand.1.clone()
+    } else if cand.1.is_empty() || acc.1 == cand.1 {
+        acc.1.clone()
+    } else {
+        return None;
+    };
+    Some((run, file))
+}
+
+fn resolve_bucket_matches(ids_per_tool: &[Vec<AcqIdentity>]) -> Vec<HashSet<AcqIdentity>> {
+    let n_tools = ids_per_tool.len();
+    let mut allowed: Vec<HashSet<AcqIdentity>> = vec![HashSet::new(); n_tools];
+    if n_tools == 0 || ids_per_tool.iter().any(|v| v.is_empty()) {
+        return allowed;
+    }
+    if n_tools == 1 {
+        allowed[0].extend(ids_per_tool[0].iter().cloned());
+        return allowed;
+    }
+
+    let mut tuples: Vec<(Vec<usize>, AcqIdentity)> = ids_per_tool[0]
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| (vec![idx], id.clone()))
+        .collect();
+    for tool_ids in &ids_per_tool[1..] {
+        let mut next = Vec::new();
+        for (chosen, merged) in &tuples {
+            for (idx, cand) in tool_ids.iter().enumerate() {
+                if let Some(refined) = refine_acq(merged, cand) {
+                    let mut path = chosen.clone();
+                    path.push(idx);
+                    next.push((path, refined));
+                }
+            }
+        }
+        tuples = next;
+        if tuples.is_empty() {
+            return allowed;
+        }
+    }
+
+    let mut counts: Vec<Vec<usize>> = ids_per_tool.iter().map(|v| vec![0usize; v.len()]).collect();
+    for (path, _) in &tuples {
+        for (t, &idx) in path.iter().enumerate() {
+            counts[t][idx] += 1;
+        }
+    }
+
+    for (path, _) in &tuples {
+        if path.iter().enumerate().all(|(t, &idx)| counts[t][idx] == 1) {
+            for (t, &idx) in path.iter().enumerate() {
+                allowed[t].insert(ids_per_tool[t][idx].clone());
+            }
+        }
+    }
+    allowed
 }
 
 fn candidate_counts(unmod: &str) -> (usize, usize) {
@@ -279,39 +345,54 @@ pub fn compute_decoy_flr(
             }
     };
 
-    let include_run = !extracted.is_empty()
-        && extracted
-            .iter()
-            .all(|(_, recs)| recs.iter().all(|r| !normalize_run_id(&r.run_id).is_empty()));
-    let include_ref_file = !extracted.is_empty()
-        && extracted.iter().all(|(_, recs)| {
-            recs.iter()
-                .all(|r| !normalize_ref_file(&r.ref_file).is_empty())
-        });
-
-    let mut keep_refs: Option<HashSet<PsmIdentityKey>> = None;
+    let n_tools = extracted.len();
+    let mut bucket_sets: Vec<HashMap<BasePsmKey, Vec<AcqIdentity>>> = Vec::with_capacity(n_tools);
     for (_, recs) in &extracted {
-        let refs: HashSet<PsmIdentityKey> = recs
-            .iter()
-            .filter(|r| passes_ident(r))
-            .map(|r| r.shared_key(include_run, include_ref_file))
-            .collect();
-        keep_refs = Some(match keep_refs {
-            None => refs,
-            Some(prev) => prev.intersection(&refs).cloned().collect(),
-        });
+        let mut by_base: HashMap<BasePsmKey, Vec<AcqIdentity>> = HashMap::new();
+        for r in recs.iter().filter(|r| passes_ident(r)) {
+            let acq = r.acq_identity();
+            let entry = by_base.entry(r.base_key()).or_default();
+            if !entry.contains(&acq) {
+                entry.push(acq);
+            }
+        }
+        bucket_sets.push(by_base);
     }
-    let keep_refs = keep_refs.unwrap_or_default();
+
+    let mut allowed_per_tool: Vec<HashMap<BasePsmKey, HashSet<AcqIdentity>>> =
+        vec![HashMap::new(); n_tools];
+    if let Some(first_map) = bucket_sets.first() {
+        for base in first_map.keys() {
+            if !bucket_sets[1..].iter().all(|m| m.contains_key(base)) {
+                continue;
+            }
+            let ids_per_tool: Vec<Vec<AcqIdentity>> = bucket_sets
+                .iter()
+                .map(|m| m.get(base).cloned().unwrap_or_default())
+                .collect();
+            let resolved = resolve_bucket_matches(&ids_per_tool);
+            for (t, allowed) in resolved.into_iter().enumerate() {
+                if !allowed.is_empty() {
+                    allowed_per_tool[t].insert(base.clone(), allowed);
+                }
+            }
+        }
+    }
 
     let mut results = BTreeMap::new();
-    for (tool, recs) in extracted {
+    for (tool_idx, (tool, recs)) in extracted.into_iter().enumerate() {
         let n_psms_in = recs.len();
         let after_ident: Vec<&ExtractedPsm> = recs.iter().filter(|r| passes_ident(r)).collect();
         let n_after_ident = after_ident.len();
 
+        let allowed = &allowed_per_tool[tool_idx];
         let in_isect: Vec<&ExtractedPsm> = after_ident
             .into_iter()
-            .filter(|r| keep_refs.contains(&r.shared_key(include_run, include_ref_file)))
+            .filter(|r| {
+                allowed
+                    .get(&r.base_key())
+                    .is_some_and(|ids| ids.contains(&r.acq_identity()))
+            })
             .collect();
         let n_in_intersection = in_isect.len();
 

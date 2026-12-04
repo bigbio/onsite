@@ -53,7 +53,7 @@ impl Default for LucXorConfig {
             decoy_neutral_losses: vec!["X -H3PO4 -97.97690".to_string()],
             max_charge_state: 5,
             max_peptide_length: 40,
-            max_num_perm: 16384,
+            max_num_perm: 0,
             modeling_score_threshold: None,
             scoring_threshold: 0.0,
             min_num_psms_model: 50,

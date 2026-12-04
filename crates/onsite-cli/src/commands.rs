@@ -68,13 +68,17 @@ pub(crate) struct LucxorArgs {
     pub target_modifications: Vec<String>,
     #[arg(long = "neutral-losses")]
     pub neutral_losses: Vec<String>,
+    /// Legacy Python option accepted for compatibility; decoy neutral losses default to H3PO4.
+    #[arg(long = "decoy-neutral-losses", hide = true)]
+    pub decoy_neutral_losses: Vec<String>,
     #[arg(long = "decoy-mass", default_value_t = 79.966331)]
     pub decoy_mass: f64,
     #[arg(long = "max-charge-state", default_value_t = 5)]
     pub max_charge_state: i32,
     #[arg(long = "max-peptide-length", default_value_t = 40)]
     pub max_peptide_length: usize,
-    #[arg(long = "max-num-perm", default_value_t = 16384)]
+    /// Maximum permutations per peptide (`0` = unlimited, matching Python `onsite`).
+    #[arg(long = "max-num-perm", default_value_t = 0)]
     pub max_num_perm: usize,
     #[arg(long = "modeling-score-threshold")]
     pub modeling_score_threshold: Option<f64>,
@@ -92,6 +96,12 @@ pub(crate) struct LucxorArgs {
     pub add_decoys: bool,
     #[arg(long = "compute-all-scores", default_value_t = false)]
     pub compute_all_scores: bool,
+    /// Deprecated Python compatibility flag (ignored; scans are matched by spectrum reference).
+    #[arg(long = "rt-tolerance", hide = true)]
+    pub rt_tolerance: Option<f64>,
+    /// Deprecated Python compatibility flag (ignored; logs are written to stderr).
+    #[arg(long = "log-file", hide = true)]
+    pub log_file: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -116,6 +126,11 @@ pub(crate) struct AllArgs {
     pub modeling_score_threshold: Option<f64>,
     #[arg(long = "min-num-psms-model", default_value_t = 50)]
     pub min_num_psms_model: usize,
+    #[arg(long = "max-peptide-length", default_value_t = 40)]
+    pub max_peptide_length: usize,
+    /// Maximum permutations per peptide for LucXor (`0` = unlimited, matching Python `onsite`).
+    #[arg(long = "max-num-perm", default_value_t = 0)]
+    pub max_num_perm: usize,
     #[arg(long = "seed", default_value_t = 42)]
     pub seed: u64,
 }
@@ -358,15 +373,25 @@ pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Err
         )
         .into());
     }
-    if args.max_num_perm == 0 {
-        return Err("--max-num-perm must be >= 1".into());
-    }
     if args.min_num_psms_model < 2 {
         return Err(format!(
             "--min-num-psms-model must be >= 2 (got {})",
             args.min_num_psms_model
         )
         .into());
+    }
+    if let Some(rt_tol) = args.rt_tolerance {
+        log::warn!(
+            target: "cli",
+            "--rt-tolerance ({rt_tol}) is deprecated and ignored; spectra are matched by spectrum reference/scan"
+        );
+    }
+    if let Some(ref log_path) = args.log_file {
+        log::warn!(
+            target: "cli",
+            "--log-file ({}) is deprecated and ignored; logs are emitted to stderr",
+            log_path.display()
+        );
     }
     detect_output_format(&args.output)?;
 
@@ -393,6 +418,17 @@ pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Err
     } else {
         args.neutral_losses
     };
+    let parsed_decoy_nl = if args.decoy_neutral_losses.is_empty() {
+        vec!["X -H3PO4 -97.97690".to_string()]
+    } else {
+        if args.decoy_neutral_losses != ["X -H3PO4 -97.97690"] {
+            log::warn!(
+                target: "cli",
+                "--decoy-neutral-losses custom values are accepted for compatibility; standard H3PO4 decoy neutral losses are applied"
+            );
+        }
+        args.decoy_neutral_losses
+    };
 
     let cfg = LucXorConfig {
         fragment_method: match args.fragment_method {
@@ -404,6 +440,7 @@ pub(crate) fn run_lucxor(args: LucxorArgs) -> Result<(), Box<dyn std::error::Err
         min_mz: args.min_mz,
         target_modifications: parsed_targets,
         neutral_losses: parsed_nl,
+        decoy_neutral_losses: parsed_decoy_nl,
         decoy_mass: args.decoy_mass,
         max_charge_state: args.max_charge_state,
         max_peptide_length: args.max_peptide_length,
@@ -470,7 +507,7 @@ pub(crate) fn run_all(args: AllArgs) -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    let lcfg = default_lucxor_for_all(
+    let mut lcfg = default_lucxor_for_all(
         args.fragment_mass_tolerance,
         args.fragment_mass_unit,
         args.fragment_method,
@@ -479,6 +516,8 @@ pub(crate) fn run_all(args: AllArgs) -> Result<(), Box<dyn std::error::Error>> {
         args.min_num_psms_model,
         args.seed,
     );
+    lcfg.max_peptide_length = args.max_peptide_length;
+    lcfg.max_num_perm = args.max_num_perm;
     let common = CommonArgs {
         in_file: args.in_file,
         id_file: args.id_file,
@@ -628,11 +667,15 @@ pub(crate) fn run_decoy_flr(args: DecoyFlrArgs) -> Result<(), Box<dyn std::error
     let results = compute_decoy_flr(&refs, q_thr, !args.no_collapse);
     let isect = results.values().next().map_or(0, |r| r.n_in_intersection);
 
+    let q_desc = match q_thr {
+        Some(q) => format!("q-value < {q}"),
+        None => "no q-value filter".to_string(),
+    };
     let mut report = String::new();
     use std::fmt::Write as _;
     let _ = writeln!(
         report,
-        "Shared PSM set (q-value < {q_thr:?}, ident-decoys removed): {isect} PSMs | Global FLR threshold: {:.0}%",
+        "Shared PSM set ({q_desc}, ident-decoys removed): {isect} PSMs | Global FLR threshold: {:.0}%",
         args.flr_threshold * 100.0
     );
     let _ = writeln!(
@@ -679,6 +722,9 @@ pub(crate) fn run_decoy_flr(args: DecoyFlrArgs) -> Result<(), Box<dyn std::error
             log::info!(target: "output", "wrote FLR curve to {}", path.display());
         }
     }
-    log::info!(target: "summary", "{report}");
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(report.as_bytes())?;
+    stdout.flush()?;
     Ok(())
 }
