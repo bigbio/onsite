@@ -6,7 +6,7 @@ This document lists the primary citation for **onsite** and all algorithms and s
 
 If you use **onsite** in your research, please cite:
 
-> Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). **onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation.** *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570)
+> Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). **onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation.** *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570) (`[cite:yue2026_onsite]`)
 
 ```bibtex
 @article{yue2026onsite,
@@ -25,7 +25,7 @@ If you use **onsite** in your research, please cite:
 
 ### AScore Algorithm
 
-Beausoleil, S. A., Villén, J., Gerber, S. A., Rush, J., & Gygi, S. P. (2006). A probability-based approach for high-throughput protein phosphorylation analysis and site localization. *Nature Biotechnology*, 24(10), 1285–1292. DOI: [10.1038/nbt1240](https://doi.org/10.1038/nbt1240)
+Beausoleil, S. A., Villén, J., Gerber, S. A., Rush, J., & Gygi, S. P. (2006). A probability-based approach for high-throughput protein phosphorylation analysis and site localization. *Nature Biotechnology*, 24(10), 1285–1292. DOI: [10.1038/nbt1240](https://doi.org/10.1038/nbt1240) (`[cite:beausoleil2006_ascore]`)
 
 ```bibtex
 @article{beausoleil2006probability,
@@ -42,7 +42,7 @@ Beausoleil, S. A., Villén, J., Gerber, S. A., Rush, J., & Gygi, S. P. (2006). A
 
 ### PhosphoRS Algorithm
 
-Taus, T., Köcher, T., Pichler, P., Paschke, C., Schmidt, A., Henrich, C., & Mechtler, K. (2011). Universal and confident phosphorylation site localization using phosphoRS. *Journal of Proteome Research*, 10(12), 5354–5362. DOI: [10.1021/pr200611n](https://doi.org/10.1021/pr200611n)
+Taus, T., Köcher, T., Pichler, P., Paschke, C., Schmidt, A., Henrich, C., & Mechtler, K. (2011). Universal and confident phosphorylation site localization using phosphoRS. *Journal of Proteome Research*, 10(12), 5354–5362. DOI: [10.1021/pr200611n](https://doi.org/10.1021/pr200611n) (`[cite:taus2011_phosphors]`)
 
 ```bibtex
 @article{taus2011universal,
@@ -59,8 +59,8 @@ Taus, T., Köcher, T., Pichler, P., Paschke, C., Schmidt, A., Henrich, C., & Mec
 
 ### LucXor (LuciPHOr / LuciPHOr2)
 
-- **LuciPHOr (2013):** Fermin, D., Walmsley, S. J., Gingras, A. C., Choi, H., & Nesvizhskii, A. I. (2013). LuciPHOr: algorithm for phosphorylation site localization with false localization rate estimation using modified target-decoy approach. *Molecular & Cellular Proteomics*, 12(11), 3409–3419. DOI: [10.1074/mcp.M113.028928](https://doi.org/10.1074/mcp.M113.028928)
-- **LuciPHOr2 (2015):** Fermin, D., Avtonomov, D., Choi, H., & Nesvizhskii, A. I. (2015). LuciPHOr2: site localization of generic post-translational modifications from tandem mass spectrometry data. *Bioinformatics*, 31(7), 1141–1143. DOI: [10.1093/bioinformatics/btu788](https://doi.org/10.1093/bioinformatics/btu788)
+- **LuciPHOr (2013):** Fermin, D., Walmsley, S. J., Gingras, A. C., Choi, H., & Nesvizhskii, A. I. (2013). LuciPHOr: algorithm for phosphorylation site localization with false localization rate estimation using modified target-decoy approach. *Molecular & Cellular Proteomics*, 12(11), 3409–3419. DOI: [10.1074/mcp.M113.028928](https://doi.org/10.1074/mcp.M113.028928) (`[cite:fermin2013_luciphor]`)
+- **LuciPHOr2 (2015):** Fermin, D., Avtonomov, D., Choi, H., & Nesvizhskii, A. I. (2015). LuciPHOr2: site localization of generic post-translational modifications from tandem mass spectrometry data. *Bioinformatics*, 31(7), 1141–1143. DOI: [10.1093/bioinformatics/btu788](https://doi.org/10.1093/bioinformatics/btu788) (`[cite:fermin2015_luciphor2]`)
 
 ```bibtex
 @article{fermin2013luciphor,
@@ -88,7 +88,7 @@ Taus, T., Köcher, T., Pichler, P., Paschke, C., Schmidt, A., Henrich, C., & Mec
 
 ### pAla Decoy-Amino-Acid Global FLR
 
-Ramsbottom, K. A., Prakash, A., Perez-Riverol, Y., Camacho, O. M., Martin, M. J., Vizcaíno, J. A., Deutsch, E. W., & Jones, A. R. (2022). Method for Independent Estimation of the False Localization Rate for Phosphoproteomics. *Journal of Proteome Research*, 21(7), 1603–1615. DOI: [10.1021/acs.jproteome.1c00827](https://doi.org/10.1021/acs.jproteome.1c00827) (PMID: 35640880, PMCID: PMC9251759)
+Ramsbottom, K. A., Prakash, A., Perez-Riverol, Y., Camacho, O. M., Martin, M. J., Vizcaíno, J. A., Deutsch, E. W., & Jones, A. R. (2022). Method for Independent Estimation of the False Localization Rate for Phosphoproteomics. *Journal of Proteome Research*, 21(7), 1603–1615. DOI: [10.1021/acs.jproteome.1c00827](https://doi.org/10.1021/acs.jproteome.1c00827) (PMID: 35640880, PMCID: PMC9251759) (`[cite:ramsbottom2022_ptm_flr]`)
 
 ```bibtex
 @article{ramsbottom2022pala,
@@ -105,7 +105,7 @@ Ramsbottom, K. A., Prakash, A., Perez-Riverol, Y., Camacho, O. M., Martin, M. J.
 
 ### PSI ProForma 2.0 Peptidoform Notation
 
-LeDuc, R. D., Deutsch, E. W., Binz, P.-A., Fellers, R. T., Cesnik, A. J., Klein, J. A., Van Den Bossche, T., Gabriels, R., Yalavarthi, A., Perez-Riverol, Y., Carver, J., Bittremieux, W., Kawano, S., Pullman, B., Bandeira, N., Kelleher, N. L., Thomas, P. M., & Vizcaíno, J. A. (2022). Proteomics Standards Initiative's ProForma 2.0: Unifying the Encoding of Proteoforms and Peptidoforms. *Journal of Proteome Research*, 21(4), 1189–1195. DOI: [10.1021/acs.jproteome.1c00771](https://doi.org/10.1021/acs.jproteome.1c00771)
+LeDuc, R. D., Deutsch, E. W., Binz, P.-A., Fellers, R. T., Cesnik, A. J., Klein, J. A., Van Den Bossche, T., Gabriels, R., Yalavarthi, A., Perez-Riverol, Y., Carver, J., Bittremieux, W., Kawano, S., Pullman, B., Bandeira, N., Kelleher, N. L., Thomas, P. M., & Vizcaíno, J. A. (2022). Proteomics Standards Initiative's ProForma 2.0: Unifying the Encoding of Proteoforms and Peptidoforms. *Journal of Proteome Research*, 21(4), 1189–1195. DOI: [10.1021/acs.jproteome.1c00771](https://doi.org/10.1021/acs.jproteome.1c00771) (`[cite:leduc2022_proforma]`)
 
 ```bibtex
 @article{leduc2022proforma,
@@ -122,9 +122,9 @@ LeDuc, R. D., Deutsch, E. W., Binz, P.-A., Fellers, R. T., Cesnik, A. J., Klein,
 
 ## Related Ecosystem References
 
-- **OpenMS / PyOpenMS** *(used by the archived Python `v0.0.6` release on the `legacy-python` branch and for OpenMS `idXML`/fragment-ion interoperability)*: Röst, H. L., et al. (2016). OpenMS: a flexible open-source software platform for mass spectrometry data analysis. *Nature Methods*, 13(9), 741–748. DOI: [10.1038/nmeth.3959](https://doi.org/10.1038/nmeth.3959)
-- **compomics-utilities**: Barsnes, H., et al. (2011). compomics-utilities: an open-source Java library for computational proteomics. *BMC Bioinformatics*, 12, 70. DOI: [10.1186/1471-2105-12-70](https://doi.org/10.1186/1471-2105-12-70)
-- **nf-core/quantms**: Dai, C., et al. (2024). quantms: a cloud-based pipeline for quantitative proteomics enables the reanalysis of public proteomics data. *Nature Methods*, 21, 1603–1607. DOI: [10.1038/s41592-024-02343-1](https://doi.org/10.1038/s41592-024-02343-1)
+- **OpenMS / PyOpenMS** *(used by the archived Python `v0.0.6` release on the `legacy-python` branch and for OpenMS `idXML`/fragment-ion interoperability)*: Röst, H. L., et al. (2016). OpenMS: a flexible open-source software platform for mass spectrometry data analysis. *Nature Methods*, 13(9), 741–748. DOI: [10.1038/nmeth.3959](https://doi.org/10.1038/nmeth.3959) (`[cite:rost2016_openms]`)
+- **compomics-utilities**: Barsnes, H., et al. (2011). compomics-utilities: an open-source Java library for computational proteomics. *BMC Bioinformatics*, 12, 70. DOI: [10.1186/1471-2105-12-70](https://doi.org/10.1186/1471-2105-12-70) (`[cite:barsnes2011_compomics]`)
+- **nf-core/quantms**: Dai, C., et al. (2024). quantms: a cloud-based pipeline for quantitative proteomics enables the reanalysis of public proteomics data. *Nature Methods*, 21, 1603–1607. DOI: [10.1038/s41592-024-02343-1](https://doi.org/10.1038/s41592-024-02343-1) (`[cite:dai2024_quantms]`)
 
 ## Registry
 

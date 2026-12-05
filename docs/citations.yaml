@@ -40,3 +40,21 @@
   year: 2022
   journal: Journal of Proteome Research
   doi: 10.1021/acs.jproteome.1c00771
+- key: rost2016_openms
+  authors: Röst HL, Sachsenberg T, Aiche S, Bielow C, Weisser H, Aicheler F, Andreotti S, Ehrlich HC, Gutenbrunner P, Kenar E, Liang X, Nahnsen S, Nilse L, Pfeuffer J, Rosenberger G, Rurik M, Schmitt U, Veit J, Walzer M, Wojnar D, Wolski WE, Schilling O, Choudhary JS, Malmström L, Aebersold R, Reinert K, Kohlbacher O
+  title: "OpenMS: a flexible open-source software platform for mass spectrometry data analysis"
+  year: 2016
+  journal: Nature Methods
+  doi: 10.1038/nmeth.3959
+- key: barsnes2011_compomics
+  authors: Barsnes H, Vaudel M, Colaert N, Helsens K, Sickmann A, Berven FS, Martens L
+  title: "compomics-utilities: an open-source Java library for computational proteomics"
+  year: 2011
+  journal: BMC Bioinformatics
+  doi: 10.1186/1471-2105-12-70
+- key: dai2024_quantms
+  authors: Dai C, Pfeuffer J, Wang H, Zheng P, Käll L, Sachsenberg T, Demichev V, Bai M, Kohlbacher O, Perez-Riverol Y
+  title: "quantms: a cloud-based pipeline for quantitative proteomics enables the reanalysis of public proteomics data"
+  year: 2024
+  journal: Nature Methods
+  doi: 10.1038/s41592-024-02343-1

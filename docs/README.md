@@ -39,11 +39,11 @@ Measured on the bundled synthetic phosphopeptide datasets (`rep1`: 55 MB mzML, 2
 | `rep2` | `lucxor` (HCD, 0.05 Da) | 3.61 s | 0.167 s | **21.7×** | 0.122 s | 549.3 MB | 26.0 MB | **21.1×** |
 | `rep2` | `all` (3-in-1 merged) | 5.76 s | 0.148 s | **39.0×** | 0.116 s | 297.4 MB | 29.6 MB | **10.0×** |
 
-Rust produces **0 peptidoform localization differences** against Python `v0.0.6` on `rep1` (152 PSMs) and `rep2` (168 PSMs) across AScore, PhosphoRS, and LucXor CID.
+CI (`crates/onsite-cli/tests/parity.rs`) verifies **0** peptidoform localization differences against Python `v0.0.6` on all 152 (`rep1`) and 168 (`rep2`) PSMs for AScore (score/site tol `<= 1e-11`) and LucXor CID (site tol `<= 0.025`, peptide tol `<= 0.04`), and **0** diffs across compared PhosphoRS rows (site probability tol `<= 0.05` percentage points; skips rows unscored in Python at `-1` that Rust scores `>= 0`).
 
-### Large-Scale Phosphoproteomics Benchmark (`PXD000138`)
+### Large-Scale Phosphoproteomics Benchmark (`PXD000138`, Repository Evaluation)
 
-Evaluated on `PXD000138` using unified `mzML`/`idParquet` inputs at 1% PSM-FDR:
+Repository `PXD000138` comparative benchmark on unified `mzML`/`idParquet` inputs at 1% PSM-FDR (well-resolved/uncertain/global FLR columns apply tool-specific quality thresholds; 1% and 5% pAla FLR columns use the unfiltered cumulative pAla FLR curve — see [benchmark.md](benchmark.md) for details, and `[cite:yue2026_onsite]` for the published *J. Proteome Res.* study):
 
 | Tool | Total PSMs | Total Phospho Sites | Well-Resolved Sites | Uncertain Sites | Global FLR (Filtered) | Sites at 1% pAla FLR | Sites at 5% pAla FLR |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -58,10 +58,10 @@ At the 1% pAla FLR threshold, AScore recovers the most phosphorylation sites (85
 
 ## Supported Algorithms
 
-1. **[AScore](algorithms/ascore.md)** — Binomial probability scoring on site-determining ions across 10 peak depths (*Beausoleil et al., Nature Biotechnology 2006*).
-2. **[PhosphoRS](algorithms/phosphors.md)** — Compomics-style isoform scoring with peak-depth optimization, site probabilities (0–100%), and score deltas (*Taus et al., J. Proteome Res. 2011*).
-3. **[LucXor (LuciPHOr2)](algorithms/lucxor.md)** — Two-stage parametric (CID Gaussian) / non-parametric (HCD KDE) scoring with native local & global FLR estimation (*Fermin et al., MCP 2013 & Bioinformatics 2015*).
-4. **Decoy-AA Global FLR (`decoy-flr`)** — Unified phospho-alanine (`pAla`) global FLR comparison across localization tools (*Ramsbottom et al., J. Proteome Res. 2022*).
+1. **[AScore](algorithms/ascore.md)** — Binomial probability scoring on site-determining ions across 10 peak depths (*Beausoleil et al., Nature Biotechnology 2006* `[cite:beausoleil2006_ascore]`).
+2. **[PhosphoRS](algorithms/phosphors.md)** — Compomics-style isoform scoring with peak-depth optimization, site probabilities (0–100%), and score deltas (*Taus et al., J. Proteome Res. 2011* `[cite:taus2011_phosphors]`).
+3. **[LucXor (LuciPHOr2)](algorithms/lucxor.md)** — Two-stage parametric (CID Gaussian) / non-parametric (HCD KDE) scoring with native local & global FLR estimation (*Fermin et al., MCP 2013* `[cite:fermin2013_luciphor]` & *Bioinformatics 2015* `[cite:fermin2015_luciphor2]`).
+4. **Decoy-AA Global FLR (`decoy-flr`)** — Unified phospho-alanine (`pAla`) global FLR comparison across localization tools (*Ramsbottom et al., J. Proteome Res. 2022* `[cite:ramsbottom2022_ptm_flr]`).
 
 ## Installation
 
@@ -76,6 +76,8 @@ cargo install --path crates/onsite-cli --locked
 ### Optional Python Bindings (`onsite_rs`, Python >= 3.9, zero dependencies)
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate
 pip install maturin
 maturin develop --release --manifest-path crates/onsite-py/Cargo.toml --locked
 ```
@@ -126,7 +128,7 @@ onsite decoy-flr --ascore ascore.idparquet --phosphors phosphors.idparquet --luc
 
 If you use **onsite** in your research, please cite:
 
-> Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). **onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation.** *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570)
+> Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). **onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation.** *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570) (`[cite:yue2026_onsite]`)
 
 ```bibtex
 @article{yue2026onsite,

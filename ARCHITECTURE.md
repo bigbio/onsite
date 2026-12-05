@@ -67,6 +67,9 @@ edge-case differences are documented explicitly:
 - **Permutation limits:** Both `PhosphoRSConfig::max_permutations` and
   `LucXorConfig::max_num_perm` (`--max-num-perm`) default to `0` (unlimited, matching Python).
   Passing a positive cap enables bounded enumeration with explicit warnings when exceeded.
-- **Binary and extension naming:** The standalone Rust CLI binary is named `onsite` (a drop-in
-  replacement for the archived Python CLI entrypoint); Python users can install the
+- **Binary and extension naming:** The standalone Rust CLI binary is named `onsite` and preserves
+  the subcommands and legacy `-in`/`-id`/`-out` flags of the archived Python CLI, with two
+  deliberate compatibility differences: `--log-file` and `--rt-tolerance` on `lucxor` are accepted
+  with deprecation warnings and ignored (all logs are written to stderr and spectra are matched by
+  spectrum reference/scan rather than retention time). Python users can install the
   zero-dependency native extension as `onsite_rs` from `crates/onsite-py`.

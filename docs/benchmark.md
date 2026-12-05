@@ -21,14 +21,15 @@ Measured on the two bundled replicates in `data/` (`rep1`: 55 MB mzML, 2,592 MS2
 | `rep2` | `lucxor` (HCD, 0.05 Da) | 3.61 s | 0.167 s | **21.7×** | 0.122 s | 549.3 MB | 26.0 MB | **21.1×** |
 | `rep2` | `all` (3-in-1 merged) | 5.76 s | 0.148 s | **39.0×** | 0.116 s | 297.4 MB | 29.6 MB | **10.0×** |
 
-### Parity Summary
+### Parity Verification (CI)
 
-| Dataset | PSMs | AScore Peptidoform Diffs | PhosphoRS Peptidoform Diffs | LucXor (CID) Peptidoform Diffs |
-|---|---:|---:|---:|---:|
-| `rep1` | 152 | **0** | **0** | **0** |
-| `rep2` | 168 | **0** | **0** | **0** |
+| Algorithm | Compared PSMs (`rep1` / `rep2`) | Peptidoform Diffs | Score & Site Tolerance Enforced | Notes |
+|---|---:|---:|---|---|
+| **AScore** | 152 / 168 | **0** | `AScore_pep_score` & `AScore_site_scores` `<= 1e-11` | All rows compared |
+| **PhosphoRS** | 150 / 168 (compared) | **0** | `PhosphoRS_site_probs` `<= 0.05` percentage points (`pep_score` unchecked) | Skips rows where Python baseline was unscored (`-1`) while Rust scored (`>= 0`) |
+| **LucXor (CID)** | 152 / 168 | **0** | `Luciphor_site_scores` `<= 0.025`, `Luciphor_pep_score` `<= 0.04` | All rows compared |
 
-Exact parity against the frozen Python `v0.0.6` (`pyopenms 3.6.0`) reference baselines is checked continuously in CI by `crates/onsite-cli/tests/parity.rs`.
+Parity against the frozen Python `v0.0.6` (`pyopenms 3.6.0`) reference baselines is checked continuously in CI by `crates/onsite-cli/tests/parity.rs` under the tolerances and row-comparison rules listed above.
 
 ---
 
@@ -36,7 +37,7 @@ Exact parity against the frozen Python `v0.0.6` (`pyopenms 3.6.0`) reference bas
 
 ### Overview
 
-This section presents the biological localization accuracy and FLR benchmark of four phosphorylation site localization tools (LuciPHOr, AScore, LucXor/pyLucXor, and PhosphoRS) on the `PXD000138` dataset from [Yue et al. (*Journal of Proteome Research*, 2026)](https://doi.org/10.1021/acs.jproteome.6c00570). All tools were evaluated on identical `mzML` and `idParquet` inputs.
+This section presents the repository's internal `PXD000138` comparative benchmark of four phosphorylation site localization tools (LuciPHOr, AScore, pyLucXor, and PhosphoRS) evaluated on identical `mzML` and `idParquet` inputs. Two evaluation views are reported below: (1) Tables 1–3 apply baseline PSM-FDR `< 0.01` plus algorithm-specific localization quality thresholds, and (2) Figure 1 / Table 4 and Figure 2 apply no algorithm-specific cutoffs, ranking sites solely by the unfiltered pAla cumulative FLR curve (decoy-to-target ratio across all reported sites). Note that these repository benchmark counts differ from the separate manuscript evaluation in Yue et al. (*Journal of Proteome Research*, 2026) (`[cite:yue2026_onsite]`), which uses a distinct global FLR filtering protocol.
 
 ## Methodology
 
@@ -189,7 +190,7 @@ The choice of tool should be guided by the specific requirements of the analysis
 
 ## References
 
-- Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation. *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570)
+- Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation. *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570) (`[cite:yue2026_onsite]`)
 - Filtering criteria and uncertainty thresholds follow the original publications of each respective tool (`[cite:beausoleil2006_ascore]`, `[cite:taus2011_phosphors]`, `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`, `[cite:ramsbottom2022_ptm_flr]`)
 - All tools were evaluated under identical input conditions to ensure fair comparison
 

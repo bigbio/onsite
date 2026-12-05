@@ -43,11 +43,11 @@ Measured on the bundled synthetic phosphopeptide library datasets in [`data/`](d
 | `rep2` | `lucxor` (HCD, 0.05 Da) | 3.61 s | 0.167 s | **21.7×** | 0.122 s | 549.3 MB | 26.0 MB | **21.1×** |
 | `rep2` | `all` (3-in-1 merged) | 5.76 s | 0.148 s | **39.0×** | 0.116 s | 297.4 MB | 29.6 MB | **10.0×** |
 
-- **Exact localization parity:** **0 / 152** (`rep1`) and **0 / 168** (`rep2`) peptidoform localization differences between Rust and Python `v0.0.6` across AScore, PhosphoRS, and LucXor CID (enforced automatically in CI by [`crates/onsite-cli/tests/parity.rs`](crates/onsite-cli/tests/parity.rs)).
+- **CI parity against Python `v0.0.6` (`pyopenms 3.6.0`):** [`crates/onsite-cli/tests/parity.rs`](crates/onsite-cli/tests/parity.rs) verifies **0** peptidoform localization differences on all 152 (`rep1`) and 168 (`rep2`) PSMs for AScore (score/site tol `<= 1e-11`) and LucXor CID (site tol `<= 0.025`, peptide tol `<= 0.04`), and **0** peptidoform differences across compared PhosphoRS rows (site probability tol `<= 0.05` percentage points; rows where the Python baseline was unscored at `-1` while Rust scored `>= 0` are skipped before comparison).
 
-### 2. Large-Scale Phosphoproteomics Accuracy & FLR Benchmark (`PXD000138`)
+### 2. Large-Scale Phosphoproteomics Benchmark (`PXD000138`, Repository Evaluation)
 
-Evaluated on `PXD000138` using unified `mzML`/`idParquet` inputs at 1% PSM-FDR (see [`docs/benchmark.md`](docs/benchmark.md) and [Yue et al., *J. Proteome Res.* 2026](https://doi.org/10.1021/acs.jproteome.6c00570) for full methodology):
+Repository `PXD000138` comparative benchmark using unified `mzML`/`idParquet` inputs at 1% PSM-FDR (see [`docs/benchmark.md`](docs/benchmark.md) for full details: well-resolved/uncertain/global FLR columns use tool-specific quality thresholds, while the 1% and 5% pAla FLR columns use the unfiltered cumulative pAla FLR curve without tool-specific thresholds; for the separate published benchmark study, see Yue et al., *J. Proteome Res.* 2026 `[cite:yue2026_onsite]`):
 
 | Tool | Total PSMs | Total Phospho Sites | Well-Resolved Sites | Uncertain Sites | Global FLR (Filtered) | Sites at 1% pAla FLR | Sites at 5% pAla FLR |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -80,6 +80,8 @@ cargo install --path crates/onsite-cli --locked
 Zero Python runtime dependencies (Python >= 3.9, `abi3`):
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate
 pip install maturin
 maturin develop --release --manifest-path crates/onsite-py/Cargo.toml --locked
 ```
