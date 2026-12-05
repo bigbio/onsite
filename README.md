@@ -215,7 +215,7 @@ Two synthetic phosphopeptide library replicates are included in [`data/`](data/)
 ## Documentation
 
 - **Website:** [https://onsite.quantms.org](https://onsite.quantms.org)
-- **LLM Documentation:** [`docs/llms.txt`](docs/llms.txt) · [`docs/llms-full.txt`](docs/llms-full.txt) ([`onsite.quantms.org/llms.txt`](https://onsite.quantms.org/llms.txt))
+- **LLM Documentation:** [`llms.txt`](llms.txt) · [`docs/llms-full.txt`](docs/llms-full.txt) ([`onsite.quantms.org/llms.txt`](https://onsite.quantms.org/llms.txt))
 - **Benchmarks:** [`docs/benchmark.md`](docs/benchmark.md)
 - **Algorithms:** [`AScore`](docs/algorithms/ascore.md) · [`PhosphoRS`](docs/algorithms/phosphors.md) · [`LucXor`](docs/algorithms/lucxor.md)
 - **Architecture & Developer Docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`AGENTS.md`](AGENTS.md)
