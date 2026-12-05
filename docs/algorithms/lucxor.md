@@ -2,7 +2,7 @@
 
 ## Overview
 
-LucXor is a Python implementation of the LuciPHOr2 algorithm for accurate post-translational modification (PTM) localization with probabilistic scoring and false localization rate (FLR) estimation. It provides a comprehensive two-stage workflow for confident PTM site assignment with statistical validation.
+LucXor in `onsite` is a pure-Rust implementation of the LuciPHOr2 algorithm (`[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`) for post-translational modification (PTM) site localization with parametric (CID Gaussian) and non-parametric (HCD KDE) scoring and native false localization rate (FLR) estimation.
 
 ## Algorithm Description
 
@@ -30,10 +30,10 @@ LucXor implements a sophisticated two-stage approach:
 ### Key Features
 
 - **Two-stage processing**: Complete LuciPHOr2 workflow implementation
-- **Multiple fragmentation methods**: Support for CID and HCD fragmentation
-- **FLR calculation**: Accurate false localization rate estimation
-- **Multi-threading**: Parallel processing for improved performance
-- **PyOpenMS integration**: Seamless integration with OpenMS ecosystem
+- **Multiple fragmentation methods**: Support for CID (parametric Gaussian) and HCD (non-parametric KDE)
+- **FLR calculation**: Native global and local false localization rate estimation
+- **Multi-threading**: Deterministic Rayon parallel scoring across PSMs
+- **Zero PyOpenMS dependency**: Native Rust `mzML`, `idParquet`, `idXML`, and `mzIdentML` I/O
 
 ## Implementation Details
 
@@ -50,11 +50,11 @@ LucXor implements a sophisticated two-stage approach:
 | `decoy_mass` | 79.966331 | Mass for decoy generation |
 | `max_charge_state` | 5 | Maximum charge state |
 | `max_peptide_length` | 40 | Maximum peptide length |
-| `max_num_perm` | 16384 | Maximum permutations |
-| `modeling_score_threshold` | 0.95 | Minimum score for modeling |
-| `min_num_psms_model` | 50 | Minimum PSMs for modeling |
-| `threads` | 4 | Number of threads |
-| `rt_tolerance` | 0.01 | Retention time tolerance |
+| `max_num_perm` | `0` (unlimited) | Maximum permutations per peptide (`0` = unlimited) |
+| `modeling_score_threshold` | auto | Score cutoff for model training (auto-adjusted by score type if omitted) |
+| `min_num_psms_model` | `50` | Minimum PSMs for modeling |
+| `threads` | `1` | Number of parallel threads (`0` = all logical cores) |
+| `seed` | `42` | Deterministic RNG seed |
 
 ### Workflow
 
@@ -143,45 +143,20 @@ onsite lucxor -in spectra.mzML -id identifications.idparquet -out results.idparq
     --debug
 ```
 
-### Python API
+### Python API (`onsite_rs`, Optional PyO3 Bindings)
 
 ```python
-from onsite.lucxor.cli import PyLuciPHOr2
-from onsite.lucxor.psm import PSM
-from onsite.lucxor.peptide import Peptide
-from onsite.lucxor.models import CIDModel, HCDModel
-from onsite.lucxor.spectrum import Spectrum
-from onsite.lucxor.flr import FLRCalculator
+import onsite_rs
 
-# Initialize the main processor
-processor = PyLuciPHOr2()
-
-# The processor will parse command line arguments automatically
-# For programmatic use, you can also use the core components directly
-```
-
-### Advanced Usage
-
-```python
-from onsite.lucxor.core import CoreProcessor
-from onsite.lucxor.config import LucXorConfig
-from onsite.lucxor.psm import PSM
-from onsite.lucxor.spectrum import Spectrum
-
-# Custom configuration
-config = LucXorConfig()
-config.fragment_method = "HCD"
-config.fragment_mass_tolerance = 0.5
-config.fragment_mass_unit = "Da"
-config.threads = 4
-
-# Initialize processor
-processor = CoreProcessor(config)
-
-# Process PSMs
-psm_list = [PSM(...)]  # Your PSM objects
-spectrum_map = {...}   # Your spectrum mapping
-results = processor.process_all_psms(psm_list, spectrum_map)
+stats = onsite_rs.run_lucxor(
+    "spectra.mzML", "identifications.idparquet", "results.idparquet",
+    fragment_method="HCD",
+    fragment_mass_tolerance=0.05,
+    fragment_mass_unit="Da",
+    threads=4,
+    seed=42,
+)
+print(stats)
 ```
 
 ## Performance Characteristics
@@ -276,19 +251,10 @@ Fermin, D., Avtonomov, D., Choi, H., & Nesvizhskii, A. I. (2015). LuciPHOr2: sit
 
 ## Implementation Notes
 
-### Differences from Original
-
-1. **Python Implementation**: Native Python port of LuciPHOr2
-2. **PyOpenMS Integration**: Seamless integration with OpenMS ecosystem
-3. **Enhanced Multi-threading**: Improved parallel processing
-4. **Memory Optimization**: Efficient memory usage for large datasets
-
-### Future Improvements
-
-1. **Machine Learning**: Integration of ML-based scoring
-2. **Real-time Processing**: Streaming analysis capabilities
-3. **Cross-linking**: Extension to cross-linked peptides
-4. **Quantification**: Integration with quantification methods
+1. **Pure Rust Implementation:** Native Rust port of LuciPHOr2 (`onsite-core::lucxor`) with zero PyOpenMS/SciPy runtime dependencies.
+2. **Compact Memory Layout:** Per-PSM cached neutral/matched ion lookups and early `SpectrumStore` drop reduce peak RSS by 10×–21× vs. legacy Python `v0.0.6`.
+3. **Deterministic Parallelism:** Explicit RNG seeding (`--seed`) and order-preserving parallel scoring across threads.
+4. **Archived Python Reference:** The legacy Python/PyOpenMS `v0.0.6` implementation is preserved on the `legacy-python` branch.
 
 ## Algorithm Comparison
 

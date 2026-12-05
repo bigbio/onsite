@@ -121,48 +121,23 @@ onsite phosphors -in spectra.mzML -id identifications.idparquet -out results.idp
     --add-decoys
 ```
 
-### Python API
+### Python API (`onsite_rs`, Optional PyO3 Bindings)
 
 ```python
-from onsite import calculate_phospho_localization_compomics_style
+import onsite_rs
 
-# Calculate phosphorylation site probabilities
-site_probs, isomer_details = calculate_phospho_localization_compomics_style(
-    peptide_hit, 
-    spectrum,
-    fragment_tolerance=0.05,
-    fragment_method_ppm=False,
-    add_neutral_losses=True
-)
-```
-
-### Advanced Usage
-
-```python
-# Custom configuration
-site_probs, isomer_details = calculate_phospho_localization_compomics_style(
-    peptide_hit,
-    spectrum,
-    modification_name="Phospho",
-    potential_sites={"S", "T", "Y"},
-    fragment_tolerance=0.05,
-    fragment_method_ppm=False,
-    add_precursor_peak=False,
-    add_ion_types=("b", "y"),
-    max_ion_charge=2,
-    add_neutral_losses=True,
-    add_decoys=False
+# Batch localization on disk
+stats = onsite_rs.run_phosphors(
+    "spectra.mzML", "identifications.idparquet", "results.idparquet",
+    fragment_mass_tolerance=0.05, fragment_mass_unit="Da", threads=4, add_decoys=True,
 )
 
-# Process results
-if site_probs is not None:
-    print("Site Probabilities:")
-    for site_index, probability in site_probs.items():
-        print(f"  Site {site_index}: {probability:.4f}")
-    
-    print("\nIsomer Details:")
-    for seq_str, score in isomer_details:
-        print(f"  {seq_str}: {score:.4f}")
+# In-memory single-PSM scoring (zero PyOpenMS dependency)
+result = onsite_rs.score_phosphors(
+    "AS[UNIMOD:21]PEPTIDESK", charge=2, mz=[200.1, 350.2], intensity=[100.0, 500.0],
+    fragment_tolerance=0.05, fragment_method_ppm=False, add_decoys=False,
+)
+print(result["site_probabilities"], result["site_deltas"])
 ```
 
 ## Performance Characteristics
@@ -259,16 +234,8 @@ Taus, T., Köcher, T., Pichler, P., Paschke, C., Schmidt, A., Henrich, C., & Mec
 
 ## Implementation Notes
 
-### Differences from Original
-
-1. **Compomics Integration**: Enhanced with Compomics-style scoring
-2. **PyOpenMS Integration**: Uses PyOpenMS for spectrum handling
-3. **Advanced SDI Analysis**: Improved site-determining ion identification
-4. **Delta Selection**: Optimized spectrum reduction
-
-### Future Improvements
-
-1. **Machine Learning**: Integration of ML-based scoring
-2. **Real-time Processing**: Streaming analysis capabilities
-3. **Cross-linking**: Extension to cross-linked peptides
-4. **Quantification**: Integration with quantification methods
+1. **Pure Rust Streaming Scorer:** Isoform enumeration streams scores in constant memory without materializing large combinatorial isoform tables, achieving zero PyOpenMS dependency.
+2. **Exact Binomial Tail:** Sums the exact cumulative binomial tail in `onsite-core::phosphors`.
+3. **SDI Peak-Depth Optimization:** Evaluates top-8 peak depths per 100 m/z window using site-determining ions.
+4. **Site Probabilities & Deltas:** Emits both `PhosphoRS_site_probs` (0–100%) and `PhosphoRS_site_delta` (`-10 log10 P` gap used for `decoy-flr` ranking).
+5. **Archived Python Reference:** The legacy Python/PyOpenMS `v0.0.6` implementation is preserved on the `legacy-python` branch.

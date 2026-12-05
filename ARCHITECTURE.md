@@ -40,12 +40,13 @@ the Python reference package.
 - **Single-pass logging:** Library crates log only through the `log` facade; `onsite-cli`
   installs one locked stderr logger formatted as `[   12.3s] LEVEL stage: message`.
 
-## Documented differences from Python `onsite`
+## Documented differences from archived Python `onsite` (`v0.0.6`)
 
 On the bundled `data/` benchmarks (`rep1` and `rep2`), Rust `onsite` achieves 0 peptidoform
-localization differences against the Python reference (`main` with pyOpenMS 3.6.0) on AScore,
-PhosphoRS, and LucXor CID, guarded in CI by `crates/onsite-cli/tests/parity.rs`. The following
-intentional behavioral improvements and edge-case differences are documented explicitly:
+localization differences against the archived Python `v0.0.6` reference (`legacy-python` branch
+with pyOpenMS 3.6.0) on AScore, PhosphoRS, and LucXor CID, guarded in CI by
+`crates/onsite-cli/tests/parity.rs`. The following intentional behavioral improvements and
+edge-case differences are documented explicitly:
 
 - **`onsite all` algorithm score columns:** Rust writes each algorithm's real localization score
   into `AScore_best_score`, `PhosphoRS_score`, and `Luciphor_delta_score`, and retains
@@ -67,5 +68,5 @@ intentional behavioral improvements and edge-case differences are documented exp
   `LucXorConfig::max_num_perm` (`--max-num-perm`) default to `0` (unlimited, matching Python).
   Passing a positive cap enables bounded enumeration with explicit warnings when exceeded.
 - **Binary and extension naming:** The standalone Rust CLI binary is named `onsite` (a drop-in
-  replacement for the Python CLI entrypoint); Python environments that keep the existing Python
-  package can install the native extension as `onsite_rs` from `crates/onsite-py`.
+  replacement for the archived Python CLI entrypoint); Python users can install the
+  zero-dependency native extension as `onsite_rs` from `crates/onsite-py`.

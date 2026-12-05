@@ -1,341 +1,152 @@
 # onsite 🔬🎯
 
-[![Python application](https://github.com/bigbio/onsite/actions/workflows/python-app.yml/badge.svg?branch=main)](https://github.com/bigbio/onsite/actions/workflows/python-app.yml)
-![PyPI - Version](https://img.shields.io/pypi/v/onsite?style=flat)
-![PyPI - Downloads](https://img.shields.io/pypi/dm/onsite)
-![Pepy Total Downloads](https://img.shields.io/pepy/dt/onsite)
+[![Rust CI](https://github.com/bigbio/onsite/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/bigbio/onsite/actions/workflows/rust.yml)
+[![JPR Paper](https://img.shields.io/badge/J.%20Proteome%20Res.-10.1021%2Facs.jproteome.6c00570-blue)](https://doi.org/10.1021/acs.jproteome.6c00570)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/bigbio/onsite/blob/main/LICENSE)
 ![GitHub Repo stars](https://img.shields.io/github/stars/bigbio/onsite)
 
-## 🚀 What is onsite?
+## What is onsite?
 
-**onsite** is a comprehensive Python package for mass spectrometry post-translational modification (PTM) localization. It provides algorithms for confident phosphorylation site localization and scoring, including implementations of AScore, PhosphoRS, and LucXor (LuciPHOr2).
+**onsite** is a fast, pure-Rust framework for mass spectrometry post-translational modification (PTM) site localization and false localization rate (FLR) estimation. It implements **AScore**, **PhosphoRS**, **LucXor (LuciPHOr2)**, an in-memory **3-in-1 merged runner (`all`)**, and unified **pAla decoy-amino-acid global FLR (`decoy-flr`)** with native `mzML`, `idParquet`, `idXML`, and `mzIdentML` I/O, PSI **ProForma 2.0** internal representation, and zero PyOpenMS/C++ runtime dependencies.
 
-### ✨ Key Features
+> **Legacy Python (`v0.0.6`) Notice:** The last Python/PyOpenMS-based PR merged to `main` was [PR #59](https://github.com/bigbio/onsite/pull/59) / release [`v0.0.6`](https://github.com/bigbio/onsite/tree/v0.0.6) (`85e1643`). The pure-Rust implementation arrived in [PR #61](https://github.com/bigbio/onsite/pull/61) with `0`-diff localization parity, and the archived Python/PyOpenMS code is preserved on the [`legacy-python`](https://github.com/bigbio/onsite/tree/legacy-python) branch (`pip install pyonsite==0.0.6`). For zero-dependency Python bindings backed by Rust, see [`crates/onsite-py`](https://github.com/bigbio/onsite/tree/main/crates/onsite-py).
 
-- 🎯 **Multiple Algorithms**: AScore, PhosphoRS, and LucXor implementations
-- 📊 **Statistical Validation**: Probability-based scoring with FLR estimation
-- 💻 **Unified CLI**: Single command-line interface for all algorithms
-- ⚡ **Multi-threading**: Parallel processing for improved performance
-- 🔬 **PyOpenMS Integration**: Seamless integration with the OpenMS ecosystem
-- 📈 **High Accuracy**: Confident site localization with statistical validation
-- 🧩 **Flexible API**: Both command-line and Python API support
+### Key Features
 
-## 📊 Benchmark
+- **Three Localization Algorithms + Unified Merger:** AScore, PhosphoRS, LucXor/LuciPHOr2 (CID & HCD), and single-load `onsite all`.
+- **Cross-Tool Global FLR:** Unified phospho-alanine (`pAla`) decoy-amino-acid FLR estimation (`onsite decoy-flr`) for fair cross-algorithm comparison.
+- **Pure-Rust Multi-Format I/O:** Streaming parallel `mzML` decoding plus native `idParquet`, OpenMS `idXML` 1.5, and PSI `mzIdentML` 1.1/1.2 readers and writers.
+- **ProForma 2.0-Native IR:** Direct parsing and serialization of PSI ProForma 2.0 peptidoforms, UniMod/PSI-MOD ontologies, and OpenMS notation.
+- **High Speed & Low Memory:** **14×–39× faster** single-threaded (**~50×** at 4 threads) and **9.6×–21.1× lower peak memory** than legacy Python/PyOpenMS `v0.0.6`.
+- **Optional Python Extension:** Zero-dependency PyO3 extension (`onsite_rs`, `abi3-py39`) with GIL-released batch and single-PSM scoring.
 
-We benchmarked onsite algorithms on the PXD000138 dataset using unified mzML/idparquet inputs and consistent filtering (FDR < 0.01, tool-specific localization thresholds). The following results are obtained after applying algorithm-specific quality filters to ensure high-confidence site localization:
+## Benchmarks & Statistics
 
-| Tool | Total PSMs | Total phospho sites | Well-resolved sites | Uncertain sites |
-|---|---|---|---|---|
-| LuciPHOr | 111,588 | 118,625 | 48,186 | 37,337 |
-| AScore | 111,747 | 101,382 | 52,906 | 23,628 |
-| pyLucXor | 111,588 | 117,341 | 51,468 | 38,970 |
-| PhosphoRS | 111,747 | 107,552 | 50,000 | 26,354 |
+### Rust vs. Legacy Python (`v0.0.6` / PyOpenMS 3.6.0) Performance & Parity
 
-*Note: These counts represent phosphorylation sites from PSMs that passed both FDR filtering and tool-specific quality thresholds (local_flr < 0.01 for LuciPHOr/pyLucXor, AScore > 20 for AScore, site_prob > 99% for PhosphoRS).*
+Measured on the bundled synthetic phosphopeptide datasets (`rep1`: 55 MB mzML, 2,592 MS2 spectra, 152 PSMs; `rep2`: 55 MB mzML, 2,465 MS2 spectra, 168 PSMs; warm-cache median runtime and peak RSS on Apple Silicon macOS):
 
-### FLR-Controlled Performance Comparison
+| Dataset | Command | Python `v0.0.6` (1t) | Rust (1t) | Speedup (1t) | Rust (4t) | Python RSS | Rust RSS | Memory Reduction |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `rep1` | `ascore` (`--add-decoys`) | 2.13 s | 0.127 s | **16.8×** | 0.108 s | 239.2 MB | 24.8 MB | **9.7×** |
+| `rep1` | `phosphors` (`--add-decoys`) | 2.02 s | 0.130 s | **15.6×** | 0.108 s | 239.5 MB | 25.0 MB | **9.6×** |
+| `rep1` | `lucxor` (CID, 0.5 Da) | 2.34 s | 0.132 s | **17.7×** | 0.110 s | 259.2 MB | 25.5 MB | **10.2×** |
+| `rep1` | `lucxor` (HCD, 0.05 Da) | 2.61 s | 0.149 s | **17.6×** | 0.114 s | 424.7 MB | 25.9 MB | **16.4×** |
+| `rep1` | `all` (3-in-1 merged) | 4.41 s | 0.142 s | **31.0×** | 0.116 s | 284.9 MB | 29.0 MB | **9.8×** |
+| `rep2` | `ascore` (`--add-decoys`) | 2.58 s | 0.180 s | **14.4×** | 0.106 s | 240.1 MB | 25.0 MB | **9.6×** |
+| `rep2` | `phosphors` (`--add-decoys`) | 2.36 s | 0.133 s | **17.8×** | 0.108 s | 242.7 MB | 25.1 MB | **9.7×** |
+| `rep2` | `lucxor` (CID, 0.5 Da) | 3.33 s | 0.134 s | **24.8×** | 0.114 s | 266.2 MB | 25.9 MB | **10.3×** |
+| `rep2` | `lucxor` (HCD, 0.05 Da) | 3.61 s | 0.167 s | **21.7×** | 0.122 s | 549.3 MB | 26.0 MB | **21.1×** |
+| `rep2` | `all` (3-in-1 merged) | 5.76 s | 0.148 s | **39.0×** | 0.116 s | 297.4 MB | 29.6 MB | **10.0×** |
+
+Rust produces **0 peptidoform localization differences** against Python `v0.0.6` on `rep1` (152 PSMs) and `rep2` (168 PSMs) across AScore, PhosphoRS, and LucXor CID.
+
+### Large-Scale Phosphoproteomics Benchmark (`PXD000138`)
+
+Evaluated on `PXD000138` using unified `mzML`/`idParquet` inputs at 1% PSM-FDR:
+
+| Tool | Total PSMs | Total Phospho Sites | Well-Resolved Sites | Uncertain Sites | Global FLR (Filtered) | Sites at 1% pAla FLR | Sites at 5% pAla FLR |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **AScore** | 111,747 | 101,382 | 52,906 | 23,628 | 2.83% | **85,626** | **86,167** |
+| **LucXor** | 111,588 | 117,341 | 51,468 | 38,970 | 3.04% | 82,349 | 84,397 |
+| **PhosphoRS** | 111,747 | 107,552 | 50,000 | 26,354 | **1.42%** | 80,618 | 81,473 |
+| **LuciPHOr (Java)** | 111,588 | 118,625 | 48,186 | 37,337 | 2.37% | 75,626 | 77,101 |
 
 ![FLR Cumulative Curve](images/flr_cumulative_curve.png)
 
-The cumulative FLR (False Localization Rate) curve demonstrates tool performance across different FLR thresholds without applying algorithm-specific filters, enabling unbiased cross-tool comparison. **This analysis uses the pAla (phosphorylated Alanine) decoy strategy**, where Alanine residues serve as decoy sites for FLR estimation, since Alanine cannot be biologically phosphorylated.
+At the 1% pAla FLR threshold, AScore recovers the most phosphorylation sites (85,626), followed by LucXor (82,349), PhosphoRS (80,618), and LuciPHOr (75,626). See [benchmark.md](benchmark.md) for methodology, full tables, and analysis details.
 
-**Phosphorylation Sites at Standard FLR Thresholds:**
+## Supported Algorithms
 
-| Tool | Phospho_Count (1% FLR) | Phospho_Count (5% FLR) |
-|---|---|---|
-| **LuciPHOr** | 75,626 | 77,101 |
-| **AScore** | 85,626 | 86,167 |
-| **pyLucXor** | 82,349 | 84,397 |
-| **PhosphoRS** | 80,618 | 81,473 |
+1. **[AScore](algorithms/ascore.md)** — Binomial probability scoring on site-determining ions across 10 peak depths (*Beausoleil et al., Nature Biotechnology 2006*).
+2. **[PhosphoRS](algorithms/phosphors.md)** — Compomics-style isoform scoring with peak-depth optimization, site probabilities (0–100%), and score deltas (*Taus et al., J. Proteome Res. 2011*).
+3. **[LucXor (LuciPHOr2)](algorithms/lucxor.md)** — Two-stage parametric (CID Gaussian) / non-parametric (HCD KDE) scoring with native local & global FLR estimation (*Fermin et al., MCP 2013 & Bioinformatics 2015*).
+4. **Decoy-AA Global FLR (`decoy-flr`)** — Unified phospho-alanine (`pAla`) global FLR comparison across localization tools (*Ramsbottom et al., J. Proteome Res. 2022*).
 
-At the recommended 1% FLR threshold, AScore identifies the most phosphorylation sites (85,626), followed by pyLucXor (82,349), PhosphoRS (80,618), and LuciPHOr (75,626).
+## Installation
 
-See [benchmark.md](benchmark.md) for methodology, full tables, and analysis details.
-
-## 📋 Supported Algorithms
-
-onsite provides three complementary algorithms for PTM localization:
-
-### 1. **AScore Algorithm**
-- **Method**: Probability-based approach using binomial statistics
-- **Features**: Site-determining ion analysis, fast processing
-- **Output**: AScore values indicating localization confidence
-- **Citation**: Beausoleil et al. (2006) *Nature Biotechnology*
-
-### 2. **PhosphoRS Algorithm**
-- **Method**: Compomics-style scoring with isomer analysis
-- **Features**: Site-specific probabilities, detailed isomer analysis
-- **Output**: Site probability scores and isomer details
-- **Citation**: Taus et al. (2011) *Journal of Proteome Research*
-
-### 3. **LucXor (LuciPHOr2) Algorithm**
-- **Method**: Two-stage processing with FLR estimation
-- **Features**: False localization rate calculation, decoy-based validation
-- **Output**: Delta scores, peptide scores, global and local FLR
-- **Citation**: Fermin et al. (2013, 2015) *MCP* and *Bioinformatics*
-
-## 💾 Installation
-
-### Prerequisites
-
-- Python 3.11+
-- PyOpenMS 3.5.0+
-- NumPy 2.3.2+
-- SciPy 1.16.1+
-
-### Using Poetry (Recommended)
+### Rust CLI (Recommended, Rust 1.88+)
 
 ```bash
-# Clone the repository
 git clone https://github.com/bigbio/onsite.git
 cd onsite
-
-# Install with Poetry
-poetry install
-
-# Activate the virtual environment
-poetry shell
+cargo install --path crates/onsite-cli --locked
 ```
 
-### Using pip
+### Optional Python Bindings (`onsite_rs`, Python >= 3.9, zero dependencies)
 
 ```bash
-# Install from PyPI (when available)
-pip install onsite
-
-# Or install from source
-git clone https://github.com/bigbio/onsite.git
-cd onsite
-pip install -e .
+pip install maturin
+maturin develop --release --manifest-path crates/onsite-py/Cargo.toml --locked
 ```
 
-### Development Installation
+### Archived Python / PyOpenMS Release (`v0.0.6`)
 
 ```bash
-# Clone the repository
-git clone https://github.com/bigbio/onsite.git
-cd onsite
-
-# Install with development dependencies
-poetry install --with dev
-
-# Or with pip
-pip install -e ".[dev]"
+pip install pyonsite==0.0.6
 ```
 
-## 🛠️ Usage
+## Usage
 
-### Command Line Interface
-
-onsite provides a unified command-line interface for all algorithms:
-
-#### Unified onsite CLI
+All subcommands auto-detect `.idparquet`, `.idXML`, and `.mzid` inputs and outputs:
 
 ```bash
-# AScore algorithm
-onsite ascore -in spectra.mzML -id identifications.idparquet -out results.idparquet
+# AScore
+onsite ascore -in spectra.mzML -id identifications.idparquet -out ascore.idparquet \
+    --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4 --add-decoys
 
-# PhosphoRS algorithm  
-onsite phosphors -in spectra.mzML -id identifications.idparquet -out results.idparquet
+# PhosphoRS
+onsite phosphors -in spectra.mzML -id identifications.idparquet -out phosphors.idparquet \
+    --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4 --add-decoys
 
-# LucXor algorithm
-onsite lucxor -in spectra.mzML -id identifications.idparquet -out results.idparquet
+# LucXor / LuciPHOr2
+onsite lucxor -in spectra.mzML -id identifications.idparquet -out lucxor.idparquet \
+    --fragment-method HCD --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4
+
+# Run all three algorithms in memory (single mzML load) and merge results
+onsite all -in spectra.mzML -id identifications.idparquet -out merged.idparquet \
+    --fragment-method CID --fragment-mass-tolerance 0.05 --threads 4 --add-decoys
+
+# Cross-tool pAla global FLR comparison
+onsite decoy-flr --ascore ascore.idparquet --phosphors phosphors.idparquet --lucxor lucxor.idparquet \
+    --q-value-threshold 0.01 --flr-threshold 0.05 --out-prefix flr_curves
 ```
 
-#### Individual Pipeline Tools
+## Documentation
 
-##### AScore Pipeline
-
-```bash
-# Basic usage
-python -m onsite.ascore.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet
-
-# With custom parameters
-python -m onsite.ascore.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet \
-    --fragment-mass-tolerance 0.05 \
-    --fragment-mass-unit Da \
-    --threads 4 \
-    --add-decoys
-```
-
-##### PhosphoRS Pipeline
-
-```bash
-# Basic usage
-python -m onsite.phosphors.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet
-
-# With custom parameters
-python -m onsite.phosphors.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet \
-    --fragment-mass-tolerance 0.05 \
-    --fragment-mass-unit Da \
-    --threads 1 \
-    --add-decoys
-```
-
-##### LucXor Pipeline
-
-```bash
-# Basic usage
-python -m onsite.lucxor.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet
-
-# With custom parameters
-python -m onsite.lucxor.cli -in spectra.mzML -id identifications.idparquet -out results.idparquet \
-    --fragment-method HCD \
-    --fragment-mass-tolerance 0.5 \
-    --fragment-mass-unit Da \
-    --threads 8 \
-    --debug
-```
-
-### Command-line Options
-
-#### AScore Options
-
-| Option | Default | Description |
-|---|---|---|
-| `-in` | - | Input mzML file with spectra |
-| `-id` | - | Input idparquet file with identifications |
-| `-out` | - | Output idparquet file with scores |
-| `--fragment-mass-tolerance` | 0.05 | Fragment mass tolerance |
-| `--fragment-mass-unit` | Da | Tolerance unit (Da or ppm) |
-| `--threads` | 1 | Number of threads for parallel processing |
-| `--add-decoys` | False | Include decoy sites for validation |
-| `--compute-all-scores` | False | Run all three algorithms and merge results |
-| `--debug` | False | Enable debug logging |
-
-#### PhosphoRS Options
-
-| Option | Default | Description |
-|---|---|---|
-| `-in` | - | Input mzML file with spectra |
-| `-id` | - | Input idparquet file with identifications |
-| `-out` | - | Output idparquet file with scores |
-| `--fragment-mass-tolerance` | 0.05 | Fragment mass tolerance |
-| `--fragment-mass-unit` | Da | Tolerance unit (Da or ppm) |
-| `--threads` | 1 | Number of threads for parallel processing |
-| `--add-decoys` | False | Include decoy sites for validation |
-| `--compute-all-scores` | False | Run all three algorithms and merge results |
-| `--debug` | False | Enable debug logging |
-
-#### LucXor Options
-
-| Option | Default | Description |
-|---|---|---|
-| `-in` | - | Input mzML file with spectra |
-| `-id` | - | Input idparquet file with identifications |
-| `-out` | - | Output idparquet file with scores |
-| `--fragment-method` | CID | Fragmentation method (CID or HCD) |
-| `--fragment-mass-tolerance` | 0.5 | Fragment mass tolerance |
-| `--fragment-mass-unit` | Da | Tolerance units (Da or ppm) |
-| `--min-mz` | 150.0 | Minimum m/z value to consider |
-| `--target-modifications` | Phospho (S/T/Y) | List of target PTM definitions |
-| `--neutral-losses` | sty -H3PO4 -97.97690 | Neutral loss definitions applied during scoring |
-| `--decoy-mass` | 79.966331 | Mass offset used when generating decoy permutations |
-| `--decoy-neutral-losses` | X -H3PO4 -97.97690 | Neutral loss patterns for decoy permutations |
-| `--max-charge-state` | 5 | Maximum charge state |
-| `--max-peptide-length` | 40 | Maximum peptide length |
-| `--max-num-perm` | 16384 | Maximum permutations |
-| `--modeling-score-threshold` | 0.95 | Minimum score for selecting PSMs during model building |
-| `--scoring-threshold` | 0.0 | Minimum LucXor score to report |
-| `--min-num-psms-model` | 50 | Minimum number of high-scoring PSMs required for modeling |
-| `--threads` | 1 | Number of threads for parallel processing |
-| `--rt-tolerance` | 0.01 | RT tolerance used when matching spectra by retention time |
-| `--disable-split-by-charge` | False | Disable splitting PSMs by charge state for model training |
-| `--compute-all-scores` | False | Run all three algorithms and merge results |
-| `--debug` | False | Enable debug logging |
-
-## 📊 Algorithm Details
-
-### AScore Algorithm
-
-The AScore algorithm provides phosphorylation site localization by analyzing MS/MS fragment ions to identify site-determining ions and computing localization probabilities based on fragment evidence.
-
-**Output Metrics:**
-
-- `AScore_pep_score`: Overall peptide score
-- `AScore_1, AScore_2, ...`: Individual site scores
-- `ProForma`: Standardized sequence notation with confidence scores
-
-### PhosphoRS Algorithm
-
-The PhosphoRS algorithm implements a comprehensive approach using isomer generation, theoretical spectrum matching, and probability scoring for confident phosphorylation site assignment.
-
-**Output Metrics:**
-- Site-specific probability scores (0-100%)
-- Isomer details with sequence and score
-- Detailed confidence metrics
-
-### LucXor (LuciPHOr2) Algorithm
-
-LucXor implements the complete LuciPHOr2 algorithm with two-stage processing for accurate PTM localization with false localization rate (FLR) estimation.
-
-**Output Metrics:**
-- `Luciphor_delta_score`: Main localization score
-- `Luciphor_pep_score`: Peptide identification score
-- `Luciphor_global_flr`: Global false localization rate
-- `Luciphor_local_flr`: Local false localization rate
-
-## 🔍 Example Results
-
-You can find example result files in the `data` directory. Here are the direct links to different algorithm result files:
-
-| Algorithm | Description | Result File |
-|---|---|---|
-| AScore | AScore phosphorylation site localization results | [AScore Example](../data/1_ascore_result.idparquet) |
-| PhosphoRS | PhosphoRS phosphorylation site localization results | [PhosphoRS Example](../data/1_phosphors_result.idparquet) |
-| LucXor | LucXor (LuciPHOr2) PTM localization results with FLR | [LucXor Example](../data/1_lucxor_result.idparquet) |
-
-## 📖 Documentation
-
-For more detailed information:
-
+- [Benchmarks & Statistics](benchmark.md)
 - [AScore Algorithm Documentation](algorithms/ascore.md)
 - [PhosphoRS Algorithm Documentation](algorithms/phosphors.md)
 - [LucXor Algorithm Documentation](algorithms/lucxor.md)
 - [Citations and References](citations.md)
+- [Architecture Overview](https://github.com/bigbio/onsite/blob/main/ARCHITECTURE.md)
+- [Contributing Guidelines](https://github.com/bigbio/onsite/blob/main/CONTRIBUTING.md)
 
-## 👥 Contributing
+## Citation
 
-To contribute to onsite:
+If you use **onsite** in your research, please cite:
 
-1. 🍴 Fork the repository
-2. 📥 Clone your fork: `git clone https://github.com/YOUR-USERNAME/onsite`
-3. 🌿 Create a feature branch: `git checkout -b new-feature`
-4. ✏️ Make your changes
-5. 🔧 Install in development mode: `pip install -e .`
-6. 🧪 Test your changes: `poetry run pytest`
-7. 💾 Commit your changes: `git commit -am 'Add new feature'`
-8. 📤 Push to the branch: `git push origin new-feature`
-9. 📩 Submit a pull request
+> Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). **onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation.** *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570)
 
-## 📜 License
-
-This project is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.
-
-## 📝 Citation
-
-If you use onsite in your research, please cite:
-
-```text
-onsite: Mass spectrometry post-translational modification localization tool. 
-https://github.com/bigbio/onsite
+```bibtex
+@article{yue2026onsite,
+  title={onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation},
+  author={Yue, Qi-Xuan and Wei, Zhongchun and Dai, Chengxin and Bai, Mingze and Perez-Riverol, Yasset and Sachsenberg, Timo},
+  journal={Journal of Proteome Research},
+  volume={25},
+  number={11},
+  pages={6507--6513},
+  year={2026},
+  doi={10.1021/acs.jproteome.6c00570}
+}
 ```
 
-## 🔗 Related Tools
+## Related Tools
 
-- [PyOpenMS](https://pyopenms.readthedocs.io/) - Python bindings for OpenMS
-- [OpenMS](https://www.openms.de/) - Open-source tools for mass spectrometry
-- [nf-core/quantms](https://nf-co.re/quantms) - Quantitative mass spectrometry workflow
+- [nf-core/quantms](https://nf-co.re/quantms) — Quantitative mass spectrometry workflow
+- [OpenMS](https://www.openms.de/) — Open-source tools for mass spectrometry
+- [GitHub Repository](https://github.com/bigbio/onsite) · [Issues](https://github.com/bigbio/onsite/issues)
 
-## ❓ Need Help?
+## License
 
-If you have questions or need assistance:
-- [Open an issue](https://github.com/bigbio/onsite/issues) on GitHub
-- Check [existing issues](https://github.com/bigbio/onsite/issues?q=is%3Aissue) for solutions
-
-## 🙏 Acknowledgments
-
-onsite builds upon the excellent work of the original algorithm developers and the OpenMS community. We thank all contributors and users for their feedback and support.
-
----
-
+MIT License — see [LICENSE](https://github.com/bigbio/onsite/blob/main/LICENSE).

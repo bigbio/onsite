@@ -1,3 +1,9 @@
+- key: yue2026_onsite
+  authors: Yue QX, Wei Z, Dai C, Bai M, Perez-Riverol Y, Sachsenberg T
+  title: "onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation"
+  year: 2026
+  journal: Journal of Proteome Research
+  doi: 10.1021/acs.jproteome.6c00570
 - key: beausoleil2006_ascore
   authors: Beausoleil SA, Villén J, Gerber SA, Rush J, Gygi SP
   title: A probability-based approach for high-throughput protein phosphorylation analysis and site localization
