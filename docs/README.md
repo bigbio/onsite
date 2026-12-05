@@ -117,6 +117,7 @@ onsite decoy-flr --ascore ascore.idparquet --phosphors phosphors.idparquet --luc
 ## Documentation
 
 - [Benchmarks & Statistics](benchmark.md)
+- [LLM Documentation Index](llms.txt) · [Full LLM Reference](llms-full.txt)
 - [AScore Algorithm Documentation](algorithms/ascore.md)
 - [PhosphoRS Algorithm Documentation](algorithms/phosphors.md)
 - [LucXor Algorithm Documentation](algorithms/lucxor.md)

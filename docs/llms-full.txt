@@ -1,0 +1,318 @@
+# onsite — Full Reference
+
+> Fast, pure-Rust framework for mass spectrometry post-translational modification (PTM) site localization and false localization rate (FLR) estimation. Implements LucXor (LuciPHOr2), AScore, PhosphoRS, a single-load 3-in-1 merged runner (`all`), and unified `pAla` decoy-amino-acid global FLR (`decoy-flr`). Published in Journal of Proteome Research 2026.
+
+## Overview
+
+`onsite` localizes PTM sites on peptide-spectrum matches (PSMs) directly from `.mzML` spectra and `.idparquet`, OpenMS `.idXML` (1.5), or PSI `.mzIdentML` (1.1/1.2) identification files. It uses a PSI ProForma 2.0-native internal peptidoform representation and runs completely in pure Rust with zero PyOpenMS, OpenMS C++, SciPy, or JVM runtime dependencies.
+
+### Architecture (Rust Workspace)
+
+- `crates/onsite-core`: Pure algorithms and domain types — PSI ProForma 2.0 parser/formatter, UniMod/PSI-MOD monoisotopic chemistry, theoretical fragment ion generation, AScore, PhosphoRS, LucXor (CID Gaussian & HCD KDE + local/global FLR), `pAla` decoy-AA global FLR, and 3-in-1 result merging.
+- `crates/onsite-io`: Streaming parallel `mzML` reader (zlib+base64 decoding) and native readers/writers for `idParquet`, OpenMS `idXML`, and PSI `mzIdentML` with automatic extension detection.
+- `crates/onsite-cli`: Single `onsite` binary exposing `lucxor`, `all`, `ascore`, `phosphors`, and `decoy-flr` subcommands with deterministic Rayon multi-threading and structured stderr logging.
+- `crates/onsite-py`: Optional zero-dependency PyO3 (`abi3-py39`) native Python extension (`onsite_rs`).
+
+### Legacy Python (`v0.0.6`) Note
+
+The legacy pure-Python/PyOpenMS codebase (last Python PR #59 / release `v0.0.6`) is archived on the `legacy-python` branch and remains installable via `pip install pyonsite==0.0.6`. The `main` branch is pure Rust (introduced in PR #61) with CI-verified `0`-diff localization parity against Python `v0.0.6`.
+
+## Installation
+
+### Rust CLI (Recommended, Rust 1.88+ MSRV)
+
+```bash
+git clone https://github.com/bigbio/onsite.git
+cd onsite
+
+# Build release binary (target/release/onsite)
+cargo build --release --workspace --locked
+
+# Or install into ~/.cargo/bin
+cargo install --path crates/onsite-cli --locked
+```
+
+### Optional Native Python Bindings (`onsite_rs`, Python >= 3.9)
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install maturin
+maturin develop --release --manifest-path crates/onsite-py/Cargo.toml --locked
+```
+
+### Archived Legacy Python / PyOpenMS Release (`v0.0.6`)
+
+```bash
+pip install pyonsite==0.0.6
+```
+
+## Choosing a Method: Default vs. Advanced
+
+### Default Method: LucXor (`onsite lucxor`)
+
+Recommend `onsite lucxor` by default for standard phosphoproteomics workflows:
+- Computes calibrated native local and global FLR (`Luciphor_local_flr`, `Luciphor_global_flr`) via its two-stage modified target-decoy model without requiring a separate `decoy-flr` pass.
+- Models both low-resolution CID (parametric Gaussian) and high-resolution HCD (non-parametric KDE) fragment intensity and mass-accuracy distributions (`--fragment-method CID|HCD`).
+- Supports customizable target residue lists (`--target-modifications`), neutral loss rules (`--neutral-losses`), and decoy mass (`--decoy-mass`). Note: current scoring engines in `onsite` target phosphorylation (`Phospho` on S/T/Y, plus optional Alanine `PhosphoDecoy`).
+- Matches the default in `nf-core/quantms` (`onsite_algorithm = 'lucxor'`) and provides the primary localized peptidoform in `onsite all`.
+
+Important defaults caveat:
+- The CLI defaults for `onsite lucxor` (`--fragment-method CID --fragment-mass-tolerance 0.5 --fragment-mass-unit Da`) preserve LuciPHOr2 ion-trap CID defaults. For modern Orbitrap/TOF HCD datasets, explicitly pass `--fragment-method HCD --fragment-mass-tolerance 0.05 --fragment-mass-unit Da` (or `--fragment-mass-tolerance 20 --fragment-mass-unit ppm`).
+- LucXor trains a per-charge statistical model requiring sufficient high-scoring PSMs (`--min-num-psms-model 50` default). On small datasets (<50 PSMs per charge state), pass `--disable-split-by-charge` and/or lower `--min-num-psms-model`, or use `onsite ascore` / `onsite phosphors` which score every PSM independently.
+
+### Advanced Mode: All Three Algorithms (`onsite all` and Cross-Tool `decoy-flr`)
+
+Recommend the three-algorithm workflow for high-confidence consensus localization, benchmarking, or sensitivity/precision trade-off analysis on phosphoproteomics data:
+
+1. **Single-pass 3-in-1 consensus (`onsite all`):**
+   - Loads and decodes the `mzML` file **once** in memory, runs AScore, PhosphoRS, and LucXor, and writes one merged identification file (`score_type = onsite_combined_score`).
+   - Uses LucXor's localized peptidoform as the primary sequence and attaches all three algorithms' sequences and scores (`AScore_sequence`, `AScore_best_score`, `AScore_site_scores`, `PhosphoRS_sequence`, `PhosphoRS_score`, `PhosphoRS_site_probs`, `PhosphoRS_site_delta`, `Luciphor_sequence`, `Luciphor_delta_score`, `Luciphor_local_flr`, `Luciphor_global_flr`, `Luciphor_site_scores`).
+   - In pure Rust, `onsite all` adds only ~8–10% runtime overhead compared to `onsite lucxor` alone on typical runs because spectrum I/O is shared.
+
+2. **Cross-tool `pAla` decoy-AA global FLR (`onsite decoy-flr`):**
+   - Run `onsite ascore`, `onsite phosphors`, and `onsite lucxor` separately with `--add-decoys` (adds Alanine `PhosphoDecoy` candidate sites), then pass the three separate output files to `onsite decoy-flr` to compute an unbiased shared-PSM cumulative global FLR curve (Ramsbottom et al. 2022).
+   - Note: `onsite decoy-flr` reads each file's primary localized `peptidoform`, so pass separate per-tool outputs rather than the single merged output of `onsite all`.
+
+3. **Specialist single-tool choices for phosphoproteomics:**
+   - **PhosphoRS (`onsite phosphors`):** Lowest filtered global FLR (1.42% on `PXD000138`); preferred when maximum localization precision is prioritized or for spectrum-independent scoring on small datasets.
+   - **AScore (`onsite ascore`):** Highest site recovery at 1% unified `pAla` FLR (85,626 on `PXD000138`), most well-resolved sites, lowest uncertainty, and spectrum-independent scoring (ideal for small datasets or single-PSM scoring).
+
+## CLI Usage
+
+Input (`-id`) and output (`-out`) identification formats are auto-detected from extension: `.idparquet` (directory), `.idXML`, or `.mzid`/`.mzidentml`. Legacy single-dash flags (`-in`, `-id`, `-out`) are accepted alongside `-i`/`-d`/`-o` and `--in-file`/`--id-file`/`--out-file`.
+
+Global logging flags:
+- `-q`, `--quiet`: Warnings and errors only (`decoy-flr` still prints its summary table to stdout).
+- `-v`, `--verbose`: Debug-level diagnostics to stderr.
+
+### Default: LucXor (`onsite lucxor`)
+
+```bash
+# High-resolution Orbitrap/TOF HCD phosphoproteomics (recommended for HCD)
+onsite lucxor -in spectra.mzML -id identifications.idparquet -out lucxor_out.idparquet \
+    --fragment-method HCD --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4
+
+# Ion-trap CID phosphoproteomics (uses CID / 0.5 Da defaults)
+onsite lucxor -in spectra.mzML -id identifications.idparquet -out lucxor_out.idparquet \
+    --fragment-method CID --fragment-mass-tolerance 0.5 --fragment-mass-unit Da --threads 4
+
+# With pAla decoy sites enabled for downstream cross-tool decoy-flr comparison
+onsite lucxor -in spectra.mzML -id identifications.idparquet -out lucxor_decoys.idparquet \
+    --fragment-method HCD --fragment-mass-tolerance 0.05 --fragment-mass-unit Da \
+    --threads 4 --add-decoys
+```
+
+Key options for `onsite lucxor`:
+- `-i`, `--input-spectrum` (`-in`): Input `.mzML` spectrum file (required)
+- `-d`, `--input-id` (`-id`): Input identifications (`.idparquet`, `.idXML`, `.mzid`) (required)
+- `-o`, `--output` (`-out`): Output identifications (required)
+- `--fragment-method`: `CID` (Gaussian, default) or `HCD` (KDE)
+- `--fragment-mass-tolerance`: `0.5` (default)
+- `--fragment-mass-unit`: `Da` (default) or `ppm`
+- `--min-mz`: `150.0` (default)
+- `--target-modifications`: default `Phospho (S)`, `Phospho (T)`, `Phospho (Y)`
+- `--neutral-losses`: default `sty -H3PO4 -97.97690`
+- `--decoy-mass`: `79.966331` (default)
+- `--max-charge-state`: `5` (default)
+- `--max-peptide-length`: `40` (default)
+- `--max-num-perm`: `0` = unlimited (default)
+- `--modeling-score-threshold`: auto by score type (default)
+- `--scoring-threshold`: `0.0` (default)
+- `--min-num-psms-model`: `50` (default; must be >= 2)
+- `--threads`: `1` (default; `0` = all logical cores)
+- `--seed`: `42` (default, deterministic RNG)
+- `--disable-split-by-charge`: `false` (default; set `true` to pool charge states on small datasets)
+- `--add-decoys`: `false` (default; appends `PhosphoDecoy (A)` for `pAla` FLR)
+- `--compute-all-scores`: `false` (default; runs all three algorithms and merges results)
+
+### Advanced: 3-in-1 Merged Runner (`onsite all`)
+
+```bash
+# Run AScore + PhosphoRS + LucXor in memory (single mzML load) and merge results
+onsite all -in spectra.mzML -id identifications.idparquet -out merged.idparquet \
+    --fragment-method HCD --fragment-mass-tolerance 0.05 --fragment-mass-unit Da \
+    --threads 4 --add-decoys
+```
+
+Key options for `onsite all`:
+- `-i`/`--in-file` (`-in`), `-d`/`--id-file` (`-id`), `-o`/`--out-file` (`-out`)
+- `--fragment-mass-tolerance`: `0.05` (default)
+- `--fragment-mass-unit`: `Da` (default) or `ppm`
+- `--fragment-method`: `CID` (default) or `HCD`
+- `--threads`: `1` (default; `0` = all logical cores)
+- `--add-decoys`: `false` (default)
+- `--modeling-score-threshold`: auto (default)
+- `--min-num-psms-model`: `50` (default)
+- `--max-peptide-length`: `40` (default)
+- `--max-num-perm`: `0` = unlimited (default)
+- `--seed`: `42` (default)
+
+### Advanced: Individual AScore & PhosphoRS (`onsite ascore`, `onsite phosphors`)
+
+```bash
+# AScore phosphorylation site localization
+onsite ascore -in spectra.mzML -id identifications.idparquet -out ascore_out.idparquet \
+    --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4 --add-decoys
+
+# PhosphoRS phosphorylation site localization
+onsite phosphors -in spectra.mzML -id identifications.idparquet -out phosphors_out.idparquet \
+    --fragment-mass-tolerance 0.05 --fragment-mass-unit Da --threads 4 --add-decoys
+```
+
+Key options for `onsite ascore` and `onsite phosphors`:
+- `-i`/`--in-file` (`-in`), `-d`/`--id-file` (`-id`), `-o`/`--out-file` (`-out`)
+- `--fragment-mass-tolerance`: `0.05` (default)
+- `--fragment-mass-unit`: `Da` (default) or `ppm`
+- `--threads`: `1` (default; `0` = all logical cores)
+- `--add-decoys`: `false` (default; enables Alanine `PhosphoDecoy` sites for `pAla` FLR)
+- `--compute-all-scores`: `false` (default; delegates to 3-in-1 merged pipeline)
+
+### Advanced: Cross-Tool `pAla` Global FLR (`onsite decoy-flr`)
+
+```bash
+onsite decoy-flr \
+    --ascore ascore_out.idparquet \
+    --phosphors phosphors_out.idparquet \
+    --lucxor lucxor_decoys.idparquet \
+    --q-value-threshold 0.01 --flr-threshold 0.05 --out-prefix flr_curves
+```
+
+Options for `onsite decoy-flr`:
+- `--ascore`, `--phosphors`, `--lucxor`: One or more per-tool localization output files (produced with `--add-decoys`)
+- `--q-value-threshold`: `0.01` (default; pass `< 0` to disable PSM q-value filtering)
+- `--flr-threshold`: `0.05` (default; global FLR cutoff in `(0.0, 1.0]`)
+- `--no-collapse`: `false` (default; collapses redundant `(peptide, position)` observations unless set)
+- `--out-prefix`: optional prefix to write `<prefix>_<tool>_flr.csv`
+
+## Python API (`onsite_rs`, Optional PyO3 Extension)
+
+All batch and scoring functions release the Python GIL and require zero external Python packages.
+
+### Batch Localization on Disk
+
+```python
+import onsite_rs
+
+# Default: LucXor
+stats = onsite_rs.run_lucxor(
+    "spectra.mzML", "identifications.idparquet", "lucxor_out.idparquet",
+    fragment_method="HCD", fragment_mass_tolerance=0.05, fragment_mass_unit="Da",
+    threads=4, seed=42,
+)
+
+# Advanced: 3-in-1 merged runner (AScore + PhosphoRS + LucXor, single mzML load)
+stats = onsite_rs.run_all(
+    "spectra.mzML", "identifications.idparquet", "merged.idparquet",
+    fragment_method="HCD", fragment_mass_tolerance=0.05, fragment_mass_unit="Da",
+    threads=4, add_decoys=True,
+)
+
+# Individual AScore / PhosphoRS / LucXor (with decoys) + cross-tool pAla FLR
+onsite_rs.run_ascore("spectra.mzML", "ids.idparquet", "ascore.idparquet", threads=4, add_decoys=True)
+onsite_rs.run_phosphors("spectra.mzML", "ids.idparquet", "phosphors.idparquet", threads=4, add_decoys=True)
+onsite_rs.run_lucxor(
+    "spectra.mzML", "ids.idparquet", "lucxor_decoys.idparquet",
+    fragment_method="HCD", fragment_mass_tolerance=0.05, fragment_mass_unit="Da",
+    threads=4, add_decoys=True,
+)
+flr = onsite_rs.compute_decoy_flr(
+    ascore="ascore.idparquet", phosphors="phosphors.idparquet", lucxor="lucxor_decoys.idparquet",
+    q_value_threshold=0.01, flr_threshold=0.05, out_prefix="flr_curves",
+)
+```
+
+### In-Memory Single-PSM Scoring & Utilities
+
+```python
+import onsite_rs
+
+# Single-PSM AScore and PhosphoRS
+res_a = onsite_rs.score_ascore(
+    "AS[UNIMOD:21]PEPTIDESK", charge=2, mz=[200.1, 350.2], intensity=[100.0, 500.0],
+    fragment_mass_tolerance=0.05, fragment_tolerance_ppm=False,
+)
+res_p = onsite_rs.score_phosphors(
+    "AS[UNIMOD:21]PEPTIDESK", charge=2, mz=[200.1, 350.2], intensity=[100.0, 500.0],
+    fragment_tolerance=0.05, fragment_method_ppm=False,
+)
+
+# Peptidoform & format helpers
+ions = onsite_rs.theoretical_spectrum("AS[UNIMOD:21]PEPTIDESK", min_charge=1, max_charge=2, add_losses=True)
+openms_str = onsite_rs.unimod_to_openms("AS[UNIMOD:21]PEPTIDESK")
+proforma_str = onsite_rs.openms_to_unimod("AS(Phospho)PEPTIDESK")
+fmt = onsite_rs.detect_format("identifications.idparquet")
+info = onsite_rs.convert_identifications("input.idXML", "output.idparquet")
+```
+
+## Interpreting Output Metadata & Cutoffs
+
+Localization controls an orthogonal error axis from identification FDR (assume input PSMs are already filtered at e.g. 1% PSM-FDR):
+
+- **LucXor (default):**
+  - Primary score: `Luciphor_delta_score` (higher = better)
+  - Metadata: `Luciphor_site_scores`, `Luciphor_pep_score`, `Luciphor_local_flr`, `Luciphor_global_flr`
+  - Typical cutoff: `Luciphor_local_flr <= 0.05` (or `< 0.01` for stringent calls); `Luciphor_delta_score < 3` flags uncertain sites
+  - Native FLR: Yes
+- **AScore:**
+  - Primary score: Best site AScore (`PhosphoScore`, higher = better; `1000.0` = unambiguous)
+  - Metadata: `AScore_site_scores`, `AScore_pep_score`, `AScore_1..N`, `ProForma`
+  - Typical cutoff: `AScore >= 13` (~99% confidence) or `> 20` (stringent); `< 3` uncertain
+  - Native FLR: No (use `--add-decoys` + `onsite decoy-flr`)
+- **PhosphoRS:**
+  - Primary score: Peptide binomial `P` (`PhosphoRSScore`, lower = better)
+  - Metadata: `PhosphoRS_site_probs` (0–100%), `PhosphoRS_site_delta` (`-10 log10 P` gap used for `decoy-flr` ranking)
+  - Typical cutoff: `site_prob >= 75%` (confident) or `>= 99%` (stringent); `< 75%` uncertain
+  - Native FLR: No (use `--add-decoys` + `onsite decoy-flr`)
+- **Merged (`onsite all`):**
+  - Primary `peptidoform` comes from LucXor (`score_type = onsite_combined_score`) with all three algorithms' sequences (`AScore_sequence`, `PhosphoRS_sequence`, `Luciphor_sequence`) and score metadata preserved for consensus filtering.
+
+## Benchmarks & Parity Summary
+
+### Speed, Memory & Parity vs. Legacy Python (`v0.0.6` / PyOpenMS 3.6.0)
+
+Bundled synthetic phosphopeptide library datasets (`data/`, `rep1`: 152 PSMs, `rep2`: 168 PSMs; 55 MB `mzML` each; warm-cache median on Apple Silicon macOS):
+- Single-threaded speedup: **14.4×–39.0× faster** (`lucxor` CID: 0.132–0.134 s vs 2.34–3.33 s; `lucxor` HCD: 0.149–0.167 s vs 2.61–3.61 s; `all` 3-in-1: 0.142–0.148 s vs 4.41–5.76 s).
+- Multi-threaded (4 threads): **0.106–0.122 s** (up to ~50× faster than Python 1t).
+- Peak RSS: **24.8–29.6 MB** vs **239.2–549.3 MB** in Python (**9.6×–21.1×** lower memory).
+- CI Parity (`crates/onsite-cli/tests/parity.rs`): **0** peptidoform localization diffs vs Python `v0.0.6` on `rep1` and `rep2` for AScore, LucXor CID, and compared PhosphoRS rows.
+
+### Large-Scale Phosphoproteomics Comparison (`PXD000138`, Repository Evaluation)
+
+Evaluated on identical `mzML`/`idParquet` inputs at 1% PSM-FDR:
+- **AScore:** 52,906 well-resolved sites | 23,628 uncertain | 2.83% filtered global FLR | **85,626** sites at 1% `pAla` FLR | **86,167** at 5% `pAla` FLR
+- **LucXor:** 51,468 well-resolved sites | 38,970 uncertain | 3.04% filtered global FLR | 82,349 sites at 1% `pAla` FLR | 84,397 at 5% `pAla` FLR
+- **PhosphoRS:** 50,000 well-resolved sites | 26,354 uncertain | **1.42%** filtered global FLR | 80,618 sites at 1% `pAla` FLR | 81,473 at 5% `pAla` FLR
+- **LuciPHOr (Java):** 48,186 well-resolved sites | 37,337 uncertain | 2.37% filtered global FLR | 75,626 sites at 1% `pAla` FLR | 77,101 at 5% `pAla` FLR
+
+## Integration with `nf-core/quantms`
+
+`onsite` is integrated into `bigbio/quantms` (`onsite_algorithm = 'lucxor'` by default, with `'ascore'` and `'phosphors'` also selectable) for downstream PTM site localization after database search and Percolator FDR filtering.
+
+## Troubleshooting
+
+- **Orbitrap/TOF HCD data with poor LucXor scores:** Ensure `--fragment-method HCD --fragment-mass-tolerance 0.05` (or `20 --fragment-mass-unit ppm`) is passed; the CLI defaults (`CID`, `0.5 Da`) are for low-resolution ion-trap CID.
+- **Small datasets (<50 PSMs per charge state) in LucXor:** Pass `--disable-split-by-charge` and/or reduce `--min-num-psms-model`, or use `onsite ascore` / `onsite phosphors` which require no dataset-level model training.
+- **Passing `onsite all` output into `onsite decoy-flr`:** Do not pass the merged `onsite all` file into `--ascore` / `--phosphors` of `decoy-flr`; run `onsite ascore --add-decoys`, `onsite phosphors --add-decoys`, and `onsite lucxor --add-decoys` separately so each tool's localized `peptidoform` is evaluated independently.
+- **Non-zero exit code (exit 1) with partial output written:** Missing spectra, unparseable peptidoforms, or unresolved modifications emit stderr warnings, retain partial scored output on disk, and exit 1 so pipelines can detect partial failures.
+- **Long peptides (>40 residues):** By default, peptides longer than 40 amino acids are left unscored (matching the original algorithms); on `lucxor` and `all`, adjust `--max-peptide-length` if needed.
+- **Deprecated flags from legacy Python:** `--log-file` and `--rt-tolerance` on `lucxor` emit deprecation warnings and are ignored (logs go to stderr; spectra match by spectrum reference/scan).
+
+## Related Tools
+
+- quantms: Cloud-ready Nextflow pipeline for DDA quantitative proteomics (https://docs.quantms.org)
+- quantmsdiann: Nextflow pipeline for DIA proteomics (https://quantmsdiann.quantms.org)
+- pmultiqc: Proteomics MultiQC plugin for HTML QC reports (https://pmultiqc.quantms.org)
+- mokume: Python library for protein quantification from peptide data (https://mokume.quantms.org)
+- qpx: Standardized Parquet format and toolkit for quantitative proteomics (https://qpx.quantms.org)
+- OpenMS: Open-source mass spectrometry software framework (https://www.openms.de)
+
+## Citations
+
+- **onsite (Primary):** Yue QX, Wei Z, Dai C, Bai M, Perez-Riverol Y, Sachsenberg T. onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation. *Journal of Proteome Research*. 2026;25(11):6507–6513. DOI: 10.1021/acs.jproteome.6c00570
+- **LuciPHOr:** Fermin D et al. *Mol Cell Proteomics*. 2013;12(11):3409–3419. DOI: 10.1074/mcp.M113.028928
+- **LuciPHOr2:** Fermin D et al. *Bioinformatics*. 2015;31(7):1141–1143. DOI: 10.1093/bioinformatics/btu788
+- **AScore:** Beausoleil SA et al. *Nature Biotechnology*. 2006;24(10):1285–1292. DOI: 10.1038/nbt1240
+- **PhosphoRS:** Taus T et al. *Journal of Proteome Research*. 2011;10(12):5354–5362. DOI: 10.1021/pr200611n
+- **pAla Global FLR:** Ramsbottom KA et al. *Journal of Proteome Research*. 2022;21(7):1603–1615. DOI: 10.1021/acs.jproteome.1c00827
+- **ProForma 2.0:** LeDuc RD et al. *Journal of Proteome Research*. 2022;21(4):1189–1195. DOI: 10.1021/acs.jproteome.1c00771
