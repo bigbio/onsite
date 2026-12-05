@@ -181,7 +181,7 @@ def test_end_to_end_pipelines_and_cross_format_conversion(tmp_path: Path):
     assert "pyopenms" not in sys.modules
 
 
-def test_invalid_inputs_raise_clean_errors():
+def test_invalid_inputs_raise_clean_errors(tmp_path):
     # NaN / Inf / extreme m/z / negative intensities must raise ValueError cleanly (no panic/OOM/hang)
     for bad_mz, bad_int in [
         ([100.0, float("nan")], [10.0, 10.0]),
@@ -212,5 +212,5 @@ def test_invalid_inputs_raise_clean_errors():
 
     # Missing file raises FileNotFoundError
     with pytest.raises(FileNotFoundError):
-        onsite_rs.run_ascore("/no/such/file.mzML", "/no/such/ids.idXML", "/tmp/out.idXML")
+        onsite_rs.run_ascore("/no/such/file.mzML", "/no/such/ids.idXML", str(tmp_path / "out.idXML"))
 
