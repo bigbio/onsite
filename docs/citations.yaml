@@ -1,0 +1,36 @@
+- key: beausoleil2006_ascore
+  authors: Beausoleil SA, Villén J, Gerber SA, Rush J, Gygi SP
+  title: A probability-based approach for high-throughput protein phosphorylation analysis and site localization
+  year: 2006
+  journal: Nature Biotechnology
+  doi: 10.1038/nbt1240
+- key: taus2011_phosphors
+  authors: Taus T, Köcher T, Pichler P, Paschke C, Schmidt A, Henrich C, Mechtler K
+  title: Universal and confident phosphorylation site localization using phosphoRS
+  year: 2011
+  journal: Journal of Proteome Research
+  doi: 10.1021/pr200611n
+- key: fermin2013_luciphor
+  authors: Fermin D, Walmsley SJ, Gingras AC, Choi H, Nesvizhskii AI
+  title: 'LuciPHOr: algorithm for phosphorylation site localization with false localization rate estimation using modified target-decoy approach'
+  year: 2013
+  journal: Molecular & Cellular Proteomics
+  doi: 10.1074/mcp.M113.028928
+- key: fermin2015_luciphor2
+  authors: Fermin D, Avtonomov D, Choi H, Nesvizhskii AI
+  title: 'LuciPHOr2: site localization of generic post-translational modifications from tandem mass spectrometry data'
+  year: 2015
+  journal: Bioinformatics
+  doi: 10.1093/bioinformatics/btu788
+- key: ramsbottom2022_ptm_flr
+  authors: Ramsbottom KA, Prakash A, Perez-Riverol Y, Camacho OM, Martin MJ, Vizcaíno JA, Deutsch EW, Jones AR
+  title: Method for independent estimation of the false localization rate for phosphoproteomics
+  year: 2022
+  journal: Journal of Proteome Research
+  doi: 10.1021/acs.jproteome.1c00827
+- key: leduc2022_proforma
+  authors: LeDuc RD, Deutsch EW, Binz PA, Fellers RT, Cesnik AJ, Klein JA, Van Den Bossche T, Gabriels R, Yalavarthi A, Perez-Riverol Y, Carver J, Bittremieux W, Kawano S, Pullman B, Bandeira N, Kelleher NL, Thomas PM, Vizcaíno JA
+  title: "Proteomics Standards Initiative's ProForma 2.0: Unifying the Encoding of Proteoforms and Peptidoforms"
+  year: 2022
+  journal: Journal of Proteome Research
+  doi: 10.1021/acs.jproteome.1c00771

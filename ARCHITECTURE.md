@@ -1,0 +1,71 @@
+# Architecture
+
+The Rust workspace implements pure-Rust PTM site localization for `onsite` with zero
+C++/PyOpenMS runtime dependencies while preserving numerical and metadata parity with
+the Python reference package.
+
+## Crate map
+
+| Crate | Path | Responsibility |
+|---|---|---|
+| `onsite-core` | `crates/onsite-core` | Pure algorithms and domain types: PSI ProForma 2.0-native peptidoform IR, direct parser, and formatters (`proforma.rs`, `proforma/`), monoisotopic residue/element/formula/UniMod/PSI-MOD chemistry (`chemistry.rs`), theoretical fragment ion generation (`spectrum.rs`), statistical primitives (`stats.rs`), PSM records (`psm.rs`), AScore (`ascore.rs`), PhosphoRS (`phosphors.rs`), LucXor / LuciPHOr2 CID & HCD models + FLR (`lucxor.rs`, `lucxor/`), decoy-amino-acid global FLR (`decoy_flr.rs`), and 3-in-1 result merging (`merge.rs`). |
+| `onsite-io` | `crates/onsite-io` | Format-agnostic mass-spectrometry and identification I/O: streaming mzML reader with parallel zlib+base64 decoding (`mzml.rs`), schema-adaptive `idParquet` reader/writer (`idparquet.rs`), OpenMS `idXML` 1.5 reader/writer (`idxml.rs`, `idxml/`), PSI `mzIdentML` 1.1/1.2 reader/writer (`mzid.rs`, `mzid/`), and automatic format dispatch (`id_io.rs`). |
+| `onsite-cli` | `crates/onsite-cli` | Single-binary CLI (`onsite`) exposing `ascore`, `phosphors`, `lucxor`, `all`, and `decoy-flr` subcommands (`main.rs`, `commands.rs`), unified structured stderr logging (`logging.rs`), and workspace-wide structure checks (`tests/structure.rs`). |
+| `onsite-py` | `crates/onsite-py` | Optional PyO3 (`abi3-py39`) native Python extension (`onsite_rs`) exposing batch runners (`run_ascore`, `run_phosphors`, `run_lucxor`, `run_all`, `compute_decoy_flr`) and in-memory single-PSM scorers (`score_ascore`, `score_phosphors`, `theoretical_spectrum`) with GIL release. |
+
+## Data flow
+
+```text
+  mzML ──► onsite-io::SpectrumStore (parallel zlib+base64 decode, indexed by scan & nativeID)
+                                                                               │
+  idParquet / idXML / mzIdentML ──► onsite-io::read_identifications ───────────┤
+                                                                               ▼
+                                                 onsite-core (rayon parallel batch scoring)
+                                                 ├─ ascore::run_ascore_batch
+                                                 ├─ phosphors::run_phosphors_batch
+                                                 ├─ lucxor::run_lucxor_batch (CID/HCD + FLR)
+                                                 └─ merge::merge_algorithm_results (`all`)
+                                                                               │
+                                                                               ▼
+  idParquet / idXML / mzIdentML ◄── onsite-io::write_identifications ◄─────────┘
+```
+
+## Design invariants
+
+- **Zero PyOpenMS dependency:** All monoisotopic masses, OpenMS/Unimod mappings, neutral-loss
+  ion ladders, XML readers/writers, and Arrow/Parquet serialization live in pure Rust.
+- **Deterministic outputs:** All floating-point sorts use `f64::total_cmp`, RNG seeds are
+  explicit, and parallel rayon stages collect results in input order so outputs do not vary
+  with thread count.
+- **Single-pass logging:** Library crates log only through the `log` facade; `onsite-cli`
+  installs one locked stderr logger formatted as `[   12.3s] LEVEL stage: message`.
+
+## Documented differences from Python `onsite`
+
+On the bundled `data/` benchmarks (`rep1` and `rep2`), Rust `onsite` achieves 0 peptidoform
+localization differences against the Python reference (`main` with pyOpenMS 3.6.0) on AScore,
+PhosphoRS, and LucXor CID, guarded in CI by `crates/onsite-cli/tests/parity.rs`. The following
+intentional behavioral improvements and edge-case differences are documented explicitly:
+
+- **`onsite all` algorithm score columns:** Rust writes each algorithm's real localization score
+  into `AScore_best_score`, `PhosphoRS_score`, and `Luciphor_delta_score`, and retains
+  `PhosphoRS_site_delta` and `percolator_q_value` metadata. Python `onsite all` previously copied
+  the search-engine PEP into all three fields.
+- **AScore on >40 aa phosphopeptides:** Both implementations leave >40 aa phosphopeptides
+  unscored (`AScore_pep_score = -1.0`), matching the original 40-residue peptide-length bound.
+  Rust omits padded `AScore_N = 1000` site columns rather than claiming certainty on an unscored
+  peptide.
+- **PhosphoRS exact binomial tail:** Rust sums the full exact binomial tail in
+  `phosphors_binomial_tail` rather than truncating terms with `log_term < -50`. At 0.05 Da the
+  difference is ~1e-9; at 0.5 Da site probabilities can differ by up to ~0.025% (site delta up
+  to ~0.19) with zero localization changes.
+- **Per-PSM error handling and exit status:** Missing spectra, unparseable peptidoforms, and
+  unresolved modifications emit `log::warn!` diagnostics, increment `stats.errors`, retain
+  partial scored output on disk, and exit non-zero (exit 1). Python crashes while writing
+  `idParquet` without producing output.
+- **Permutation limits:** Both `PhosphoRSConfig::max_permutations` and
+  `LucXorConfig::max_num_perm` (`--max-num-perm`) default to `0` (unlimited, matching Python).
+  Passing a positive cap enables bounded enumeration with explicit warnings when exceeded.
+- **Binary and extension naming:** The standalone Rust CLI binary is named `onsite` (a drop-in
+  replacement for the Python CLI entrypoint); Python environments that keep the existing Python
+  package can install the native extension as `onsite_rs` from `crates/onsite-py`.

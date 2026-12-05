@@ -1,0 +1,23 @@
+[package]
+name = "onsite-py"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+authors = ["The onsite authors"]
+description = "Python bindings for onsite: fast pure-Rust PTM site localization without PyOpenMS"
+repository = "https://github.com/bigbio/onsite"
+
+[lib]
+name = "_onsite_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+onsite-core = { path = "../onsite-core" }
+onsite-io = { path = "../onsite-io" }
+pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py39"] }
+rayon = "1.10"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

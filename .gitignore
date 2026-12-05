@@ -173,3 +173,10 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 *.lock
+
+# Rust workspace
+!/Cargo.lock
+!/crates/onsite-py/Cargo.lock
+/target/
+crates/*/target/
+*.abi3.so

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "onsite-rs"
+version = "0.1.0"
+description = "Fast pure-Rust PTM site localization (AScore, PhosphoRS, LucXor/LuciPHOr2, decoy-AA FLR) with zero PyOpenMS dependency"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["proteomics", "mass-spectrometry", "ptm", "phosphorylation", "ascore", "phosphors", "lucxor"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "onsite_rs._onsite_rs"
+features = ["pyo3/extension-module", "pyo3/abi3-py39"]
