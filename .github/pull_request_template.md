@@ -9,8 +9,6 @@
 
 ## Checklist
 
-### Rust workspace & bindings
-
 - [ ] `cargo fmt --all -- --check` passes (workspace and `crates/onsite-py`).
 - [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` passes.
 - [ ] `cargo test --release --workspace --locked` passes (including `structure` and `parity` tests).
@@ -19,8 +17,3 @@
 - [ ] New algorithms carry verified citations in `docs/citations.yaml`.
 - [ ] No site identifiers (local user paths or hostnames) in committed files.
 - [ ] `ARCHITECTURE.md` and `AGENTS.md` updated if crates or dev docs changed.
-
-### Python package
-
-- [ ] `pytest` passes for Python `onsite` changes.
-- [ ] Code formatting / lint checks pass for modified Python modules.
