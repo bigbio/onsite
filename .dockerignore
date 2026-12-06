@@ -1,0 +1,9 @@
+.git
+.github
+.venv
+target
+data
+docs
+crates/onsite-py
+*.md
+*.txt

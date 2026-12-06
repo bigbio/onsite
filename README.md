@@ -62,7 +62,14 @@ Repository `PXD000138` comparative benchmark using unified `mzML`/`idParquet` in
 
 ### Rust CLI (Recommended)
 
-Requires Rust **1.88+** (MSRV):
+Prebuilt binaries for Linux, macOS, and Windows are published on [GitHub Releases](https://github.com/bigbio/onsite/releases), and container images are published to GHCR:
+
+```bash
+docker pull ghcr.io/bigbio/onsite:0.1.0
+docker run --rm -v "$PWD:/data" ghcr.io/bigbio/onsite:0.1.0 onsite --version
+```
+
+Or build from source with Rust **1.88+** (MSRV):
 
 ```bash
 git clone https://github.com/bigbio/onsite.git

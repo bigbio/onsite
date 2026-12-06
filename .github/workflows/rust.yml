@@ -2,7 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -15,7 +15,7 @@ on:
       - "CONTRIBUTING.md"
       - ".github/workflows/rust.yml"
   pull_request:
-    branches: [main, dev]
+    branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"

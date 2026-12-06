@@ -67,6 +67,14 @@ At the 1% pAla FLR threshold, AScore recovers the most phosphorylation sites (85
 
 ### Rust CLI (Recommended, Rust 1.88+)
 
+Prebuilt binaries are published on [GitHub Releases](https://github.com/bigbio/onsite/releases), and container images are published to GHCR (`ghcr.io/bigbio/onsite:0.1.0`):
+
+```bash
+docker pull ghcr.io/bigbio/onsite:0.1.0
+```
+
+Or install from source:
+
 ```bash
 git clone https://github.com/bigbio/onsite.git
 cd onsite

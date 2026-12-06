@@ -36,7 +36,12 @@ pub(crate) struct CommonArgs {
     pub out_file: PathBuf,
     #[arg(long = "fragment-mass-tolerance", default_value_t = 0.05)]
     pub fragment_mass_tolerance: f64,
-    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
+    #[arg(
+        long = "fragment-mass-unit",
+        alias = "fragment-error-units",
+        value_enum,
+        default_value_t = TolUnit::Da
+    )]
     pub fragment_mass_unit: TolUnit,
     #[arg(long = "threads", default_value_t = 1)]
     pub threads: usize,
@@ -58,7 +63,12 @@ pub(crate) struct LucxorArgs {
     pub fragment_method: FragMethodArg,
     #[arg(long = "fragment-mass-tolerance", default_value_t = 0.5)]
     pub fragment_mass_tolerance: f64,
-    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
+    #[arg(
+        long = "fragment-mass-unit",
+        alias = "fragment-error-units",
+        value_enum,
+        default_value_t = TolUnit::Da
+    )]
     pub fragment_mass_unit: TolUnit,
     #[arg(long = "min-mz", default_value_t = 150.0)]
     pub min_mz: f64,
@@ -108,7 +118,12 @@ pub(crate) struct AllArgs {
     pub out_file: PathBuf,
     #[arg(long = "fragment-mass-tolerance", default_value_t = 0.05)]
     pub fragment_mass_tolerance: f64,
-    #[arg(long = "fragment-mass-unit", value_enum, default_value_t = TolUnit::Da)]
+    #[arg(
+        long = "fragment-mass-unit",
+        alias = "fragment-error-units",
+        value_enum,
+        default_value_t = TolUnit::Da
+    )]
     pub fragment_mass_unit: TolUnit,
     #[arg(long = "fragment-method", value_enum, default_value_t = FragMethodArg::Cid)]
     pub fragment_method: FragMethodArg,
