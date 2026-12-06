@@ -81,21 +81,22 @@ onsite ascore -in spectra.mzML -id identifications.idparquet -out results.idparq
     --add-decoys
 ```
 
-### Python API
+### Python API (`onsite_rs`, Optional PyO3 Bindings)
 
 ```python
-from pyopenms import *
-from onsite import AScore
+import onsite_rs
 
-# Initialize AScore
-ascore = AScore()
+# Batch localization on disk
+stats = onsite_rs.run_ascore(
+    "spectra.mzML", "identifications.idparquet", "results.idparquet",
+    fragment_mass_tolerance=0.05, fragment_mass_unit="Da", threads=4, add_decoys=True,
+)
 
-# Set parameters
-ascore.setParameter("fragment_mass_tolerance", 0.05)
-ascore.setParameter("fragment_mass_unit", "Da")
-
-# Process a peptide hit
-result = ascore.compute(peptide_hit, spectrum)
+# In-memory single-PSM scoring (zero PyOpenMS dependency)
+result = onsite_rs.score_ascore(
+    "AS[UNIMOD:21]PEPTIDESK", charge=2, mz=[200.1, 350.2], intensity=[100.0, 500.0],
+    fragment_mass_tolerance=0.05, fragment_tolerance_ppm=False,
+)
 ```
 
 ## Performance Characteristics
@@ -158,18 +159,10 @@ Beausoleil, S. A., Villén, J., Gerber, S. A., Rush, J., & Gygi, S. P. (2006). A
 - **LuciPHOr**: FLR-based approach for site localization
 - **Mascot Delta Score**: Similar concept in database search engines
 
-## Implementation Notes
+### Implementation Notes
 
-### Differences from Original
-
-1. **PyOpenMS Integration**: Uses PyOpenMS for spectrum handling and theoretical spectrum generation
-2. **Multi-threading**: Enhanced parallel processing capabilities
-3. **Decoy Support**: Optional decoy site analysis for validation
-4. **ProForma Output**: Standardized sequence notation
-
-### Future Improvements
-
-1. **Machine Learning**: Integration of ML-based scoring
-2. **Isobaric Tags**: Support for TMT/iTRAQ quantification
-3. **Cross-linking**: Extension to cross-linked peptides
-4. **Real-time Processing**: Streaming analysis capabilities
+1. **Pure Rust Core:** Spectrum handling, UniMod/ProForma 2.0 parsing, and theoretical fragment generation run in pure Rust (`onsite-core` + `onsite-io`) with zero PyOpenMS dependency.
+2. **Deterministic Parallelism:** Rayon parallel batch scoring collects results in input order across threads.
+3. **Decoy Support:** Optional `--add-decoys` Alanine (`PhosphoDecoy`) sites for unified pAla global FLR via `onsite decoy-flr`.
+4. **ProForma Output:** Emits standardized ProForma confidence strings alongside `AScore_site_scores` and `AScore_pep_score`.
+5. **Archived Python Reference:** The legacy Python/PyOpenMS `v0.0.6` implementation is preserved on the `legacy-python` branch.

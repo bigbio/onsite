@@ -1,8 +1,43 @@
-# Benchmark Results: PXD000138 Dataset
+# Benchmarks & Statistics
 
-## Overview
+## Part 1: Rust vs. Legacy Python (`v0.0.6` / PyOpenMS 3.6.0) — Speed, Memory & Parity
 
-This document presents the benchmark results of four phosphorylation site localization tools (LuciPHOr, Ascore, pyLucXor, and PhosphoRS) on the PXD000138 dataset. All tools were tested using identical input files (mzML and idparquet) to ensure fair comparison.
+Starting in [PR #61](https://github.com/bigbio/onsite/pull/61), `onsite` is implemented in pure Rust with zero PyOpenMS/C++ runtime dependencies. The archived Python/PyOpenMS implementation (`v0.0.6`, last Python PR [#59](https://github.com/bigbio/onsite/pull/59)) is preserved on the `legacy-python` branch.
+
+### Reproducible Benchmark on Bundled Synthetic Phosphopeptide Library Datasets
+
+Measured on the two bundled replicates in `data/` (`rep1`: 55 MB mzML, 2,592 MS2 spectra, 152 PSMs, 100 phospho; `rep2`: 55 MB mzML, 2,465 MS2 spectra, 168 PSMs, 118 phospho). Wall-clock times are warm-cache medians across 3–5 runs on Apple Silicon macOS; peak memory is maximum resident set size (RSS):
+
+| Dataset | Command | Python `v0.0.6` (1t) | Rust (1t) | Speedup (1t) | Rust (4t) | Python Peak RSS | Rust Peak RSS | Memory Reduction |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `rep1` | `ascore` (`--add-decoys`) | 2.13 s | 0.127 s | **16.8×** | 0.108 s | 239.2 MB | 24.8 MB | **9.7×** |
+| `rep1` | `phosphors` (`--add-decoys`) | 2.02 s | 0.130 s | **15.6×** | 0.108 s | 239.5 MB | 25.0 MB | **9.6×** |
+| `rep1` | `lucxor` (CID, 0.5 Da) | 2.34 s | 0.132 s | **17.7×** | 0.110 s | 259.2 MB | 25.5 MB | **10.2×** |
+| `rep1` | `lucxor` (HCD, 0.05 Da) | 2.61 s | 0.149 s | **17.6×** | 0.114 s | 424.7 MB | 25.9 MB | **16.4×** |
+| `rep1` | `all` (3-in-1 merged) | 4.41 s | 0.142 s | **31.0×** | 0.116 s | 284.9 MB | 29.0 MB | **9.8×** |
+| `rep2` | `ascore` (`--add-decoys`) | 2.58 s | 0.180 s | **14.4×** | 0.106 s | 240.1 MB | 25.0 MB | **9.6×** |
+| `rep2` | `phosphors` (`--add-decoys`) | 2.36 s | 0.133 s | **17.8×** | 0.108 s | 242.7 MB | 25.1 MB | **9.7×** |
+| `rep2` | `lucxor` (CID, 0.5 Da) | 3.33 s | 0.134 s | **24.8×** | 0.114 s | 266.2 MB | 25.9 MB | **10.3×** |
+| `rep2` | `lucxor` (HCD, 0.05 Da) | 3.61 s | 0.167 s | **21.7×** | 0.122 s | 549.3 MB | 26.0 MB | **21.1×** |
+| `rep2` | `all` (3-in-1 merged) | 5.76 s | 0.148 s | **39.0×** | 0.116 s | 297.4 MB | 29.6 MB | **10.0×** |
+
+### Parity Verification (CI)
+
+| Algorithm | Compared PSMs (`rep1` / `rep2`) | Peptidoform Diffs | Score & Site Tolerance Enforced | Notes |
+|---|---:|---:|---|---|
+| **AScore** | 152 / 168 | **0** | `AScore_pep_score` & `AScore_site_scores` `<= 1e-11` | All rows compared |
+| **PhosphoRS** | 150 / 168 (compared) | **0** | `PhosphoRS_site_probs` `<= 0.05` percentage points (`pep_score` unchecked) | Skips rows where Python baseline was unscored (`-1`) while Rust scored (`>= 0`) |
+| **LucXor (CID)** | 152 / 168 | **0** | `Luciphor_site_scores` `<= 0.025`, `Luciphor_pep_score` `<= 0.04` | All rows compared |
+
+Parity against the frozen Python `v0.0.6` (`pyopenms 3.6.0`) reference baselines is checked continuously in CI by `crates/onsite-cli/tests/parity.rs` under the tolerances and row-comparison rules listed above.
+
+---
+
+## Part 2: Large-Scale Phosphoproteomics Accuracy Benchmark (`PXD000138`)
+
+### Overview
+
+This section presents the repository's internal `PXD000138` comparative benchmark of four phosphorylation site localization tools (LuciPHOr, AScore, pyLucXor, and PhosphoRS) evaluated on identical `mzML` and `idParquet` inputs. Two evaluation views are reported below: (1) Tables 1–3 apply baseline PSM-FDR `< 0.01` plus algorithm-specific localization quality thresholds, and (2) Figure 1 / Table 4 and Figure 2 apply no algorithm-specific cutoffs, ranking sites solely by the unfiltered pAla cumulative FLR curve (decoy-to-target ratio across all reported sites). Note that these repository benchmark counts differ from the separate manuscript evaluation in Yue et al. (*Journal of Proteome Research*, 2026) (`[cite:yue2026_onsite]`), which uses a distinct global FLR filtering protocol.
 
 ## Methodology
 
@@ -155,6 +190,7 @@ The choice of tool should be guided by the specific requirements of the analysis
 
 ## References
 
-- Filtering criteria and uncertainty thresholds are based on the original publications of each respective tool
-- All tools were evaluated under identical conditions to ensure fair comparison
+- Yue, Q.-X., Wei, Z., Dai, C., Bai, M., Perez-Riverol, Y., & Sachsenberg, T. (2026). onsite: An Integrated Framework for Phosphosite Localization and False Localization Rate Estimation. *Journal of Proteome Research*, 25(11), 6507–6513. DOI: [10.1021/acs.jproteome.6c00570](https://doi.org/10.1021/acs.jproteome.6c00570) (`[cite:yue2026_onsite]`)
+- Filtering criteria and uncertainty thresholds follow the original publications of each respective tool (`[cite:beausoleil2006_ascore]`, `[cite:taus2011_phosphors]`, `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`, `[cite:ramsbottom2022_ptm_flr]`)
+- All tools were evaluated under identical input conditions to ensure fair comparison
 

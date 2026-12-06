@@ -3,12 +3,10 @@ engines:
   pylint:
     enabled: true
     exclude_paths:
-      - "tests/**"
       - "crates/*/tests/**"
   duplication:
     enabled: true
     exclude_paths:
-      - "tests/**"
       - "crates/*/tests/**"
   lizard:
     exclude_paths:
@@ -16,7 +14,6 @@ engines:
       - "Cargo.lock"
       - "**/Cargo.lock"
 exclude_paths:
-  - "tests/**"
   - "crates/*/tests/**"
   - "Cargo.lock"
   - "**/Cargo.lock"
