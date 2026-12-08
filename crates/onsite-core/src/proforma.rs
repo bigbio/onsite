@@ -485,12 +485,17 @@ impl Peptidoform {
         self.count_mod("PhosphoDecoy")
     }
 
-    fn without_matching(&self, pred: impl Fn(&Modification) -> bool) -> Self {
+    pub(crate) fn without_matching(&self, pred: impl Fn(&Modification) -> bool) -> Self {
+        self.without_matching_at(|_, m| pred(m))
+    }
+
+    /// `self` without the residue modifications for which `pred(residue, modification)` holds.
+    pub(crate) fn without_matching_at(&self, pred: impl Fn(u8, &Modification) -> bool) -> Self {
         let mut cloned = self.clone();
         let mut removed_groups: Vec<String> = Vec::new();
-        for slot in &mut cloned.residue_mods {
+        for (&aa, slot) in cloned.residues.iter().zip(cloned.residue_mods.iter_mut()) {
             slot.retain(|m| {
-                if pred(m) {
+                if pred(aa, m) {
                     if let Some(ref loc) = m.localization {
                         if !removed_groups.contains(&loc.group) {
                             removed_groups.push(loc.group.clone());

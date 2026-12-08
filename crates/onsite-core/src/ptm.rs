@@ -1,7 +1,7 @@
 //! Data-driven table of localizable modifications, keyed by Unimod accession.
 //!
 //! Each row of `data/ptms.tsv` names a Unimod modification, the residues it is localized on,
-//! the decoy residue used for the decoy-amino-acid FLR [cite:ramsbottom2022_ptm_flr]
+//! the decoy residues used for the decoy-amino-acid FLR [cite:ramsbottom2022_ptm_flr]
 //! [cite:camacho2023_ptm_evidence], the activation types under which the modification is lost
 //! before backbone cleavage, extra neutral losses, and diagnostic ions. Masses and neutral losses
 //! of each site come from the embedded Unimod/OpenMS database (`ModDb`); extra losses and
@@ -48,14 +48,26 @@ pub struct SiteChemistry {
     pub losses: Vec<NeutralLoss>,
 }
 
-/// One localizable modification: target residues, decoy residue, lability, diagnostic ions.
+/// Residues that count as decoy sites of a modification.
+///
+/// The `decoy` column of the PTM table holds either residue letters (`A`, `AG`), parsed as
+/// [`DecoyPolicy::Residues`], or `*`, parsed as [`DecoyPolicy::NonTarget`]: every residue that
+/// is not a target residue is a decoy site, as in LucXor [cite:fermin2013_luciphor].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecoyPolicy {
+    NonTarget,
+    Residues(Vec<u8>),
+}
+
+/// One localizable modification: target residues, decoy residues, lability, diagnostic ions.
+/// A decoy site carries the mass and losses of the first target residue.
 #[derive(Debug, Clone)]
 pub struct PtmRule {
     pub unimod: u32,
     pub accession: String,
     pub name: String,
     pub sites: Vec<SiteChemistry>,
-    pub decoy: SiteChemistry,
+    pub decoy: DecoyPolicy,
     pub labile_under: Vec<String>,
     pub diagnostic_formulas: Vec<String>,
     pub diagnostic_mz: Vec<f64>,
@@ -68,7 +80,11 @@ impl PtmRule {
     }
 
     pub fn decoy_site(&self, aa: u8) -> Option<&SiteChemistry> {
-        (aa.to_ascii_uppercase() == self.decoy.residue).then_some(&self.decoy)
+        if self.is_decoy_residue(aa) {
+            self.sites.first()
+        } else {
+            None
+        }
     }
 
     pub fn is_target_residue(&self, aa: u8) -> bool {
@@ -76,12 +92,17 @@ impl PtmRule {
     }
 
     pub fn is_decoy_residue(&self, aa: u8) -> bool {
-        aa.to_ascii_uppercase() == self.decoy.residue
+        let u = aa.to_ascii_uppercase();
+        !self.is_target_residue(u)
+            && match &self.decoy {
+                DecoyPolicy::NonTarget => true,
+                DecoyPolicy::Residues(list) => list.contains(&u),
+            }
     }
 
     /// Mass shift of the modification on its first target residue (Da).
     pub fn mass(&self) -> f64 {
-        self.sites.first().map_or(self.decoy.mass, |s| s.mass)
+        self.sites.first().map_or(0.0, |s| s.mass)
     }
 
     pub fn is_labile_under(&self, activation: &str) -> bool {
@@ -277,7 +298,7 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
             losses,
         });
     }
-    let Some(first) = sites.first().cloned() else {
+    let Some(first) = sites.first() else {
         return Err("no target residues".to_string());
     };
     if sites.iter().any(|s| (s.mass - first.mass).abs() > 1e-9) {
@@ -286,19 +307,7 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
         ));
     }
 
-    let mut decoy_chars = f[2].chars();
-    let (Some(dc), None) = (decoy_chars.next(), decoy_chars.next()) else {
-        return Err("decoy must be exactly one residue".to_string());
-    };
-    let decoy_res = parse_residue(dc)?;
-    if sites.iter().any(|s| s.residue == decoy_res) {
-        return Err(format!("decoy residue {dc} is also a target residue"));
-    }
-    if side_chain_entry(db, unimod, dc).is_some() {
-        return Err(format!(
-            "decoy residue {dc} is a Unimod site of {accession}, so it can be a real site"
-        ));
-    }
+    let decoy = parse_decoy(f[2], &sites, db, unimod, &accession)?;
 
     let labile_under: Vec<String> = split_list(f[3]).map(str::to_ascii_uppercase).collect();
 
@@ -316,16 +325,49 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
         unimod,
         accession,
         name,
-        decoy: SiteChemistry {
-            residue: decoy_res,
-            mass: first.mass,
-            losses: first.losses.clone(),
-        },
+        decoy,
         sites,
         labile_under,
         diagnostic_formulas,
         diagnostic_mz,
     })
+}
+
+/// Parse the `decoy` column: `*`, or one or more residues that are neither target residues nor
+/// Unimod sites of the modification.
+fn parse_decoy(
+    field: &str,
+    sites: &[SiteChemistry],
+    db: &ModDb,
+    unimod: u32,
+    accession: &str,
+) -> Result<DecoyPolicy, String> {
+    if field == "*" {
+        return Ok(DecoyPolicy::NonTarget);
+    }
+    if field.is_empty() {
+        return Err("decoy must list residues or be '*'".to_string());
+    }
+    if field.contains('*') {
+        return Err(format!("decoy '{field}' mixes '*' with residues"));
+    }
+    let mut residues: Vec<u8> = Vec::with_capacity(field.len());
+    for dc in field.chars() {
+        let decoy_res = parse_residue(dc)?;
+        if sites.iter().any(|s| s.residue == decoy_res) {
+            return Err(format!("decoy residue {dc} is also a target residue"));
+        }
+        if side_chain_entry(db, unimod, dc).is_some() {
+            return Err(format!(
+                "decoy residue {dc} is a Unimod site of {accession}, so it can be a real site"
+            ));
+        }
+        if residues.contains(&decoy_res) {
+            return Err(format!("decoy residue {dc} listed twice"));
+        }
+        residues.push(decoy_res);
+    }
+    Ok(DecoyPolicy::Residues(residues))
 }
 
 #[cfg(test)]
@@ -337,7 +379,14 @@ mod tests {
         let table = PtmTable::embedded().map_err(|e| e.to_string()).unwrap();
         assert!(table.rules().len() >= 8);
         for r in table.rules() {
-            assert!(!r.is_target_residue(r.decoy.residue), "{}", r.name);
+            let DecoyPolicy::Residues(decoys) = &r.decoy else {
+                panic!("{}: embedded decoys list residues", r.name);
+            };
+            assert!(
+                decoys.iter().all(|&d| !r.is_target_residue(d)),
+                "{}",
+                r.name
+            );
             assert!(!r.sites.is_empty());
         }
     }
@@ -349,8 +398,9 @@ mod tests {
         assert_eq!(acetyl.name, "Acetyl");
         assert!((acetyl.mass() - 42.010565).abs() < 1e-9);
         let phospho = table.get(21).unwrap();
-        assert!((phospho.decoy.mass - 79.966331).abs() < 1e-9);
-        assert_eq!(phospho.decoy.residue, b'A');
+        assert!((phospho.decoy_site(b'A').unwrap().mass - 79.966331).abs() < 1e-9);
+        assert_eq!(phospho.decoy, DecoyPolicy::Residues(vec![b'A']));
+        assert!(phospho.decoy_site(b'G').is_none());
     }
 
     #[test]
