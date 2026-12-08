@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float64Array, Int16Array, Int32Array, ListArray, StringArray};
+use arrow::array::{
+    ArrayRef, BooleanArray, Float64Array, Int16Array, Int32Array, ListArray, StringArray,
+};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -309,13 +311,14 @@ fn lucxor_adds_scores() {
     assert_eq!(to_tsv(&stripped), to_tsv(&localize("plain", &[])));
 }
 
-/// One QPX row: peptidoform, charge, run, scan and PEP (`None` = null).
+/// One QPX row: peptidoform, charge, run, scan, PEP (`None` = null) and decoy flag.
 struct Row {
     peptidoform: String,
     charge: i16,
     run: String,
     scan: i32,
     pep: Option<f64>,
+    decoy: bool,
 }
 
 /// The rep1 PSMs as rows of run `STEM` with their idParquet score as PEP.
@@ -329,6 +332,7 @@ fn rep1_rows() -> Vec<Row> {
             run: STEM.to_string(),
             scan: scan_of(&p.spectrum_reference, p.scan),
             pep: Some(p.score),
+            decoy: false,
         })
         .collect()
 }
@@ -341,6 +345,7 @@ fn write_rows(path: &Path, rows: &[Row], with_pep: bool) {
         Field::new("charge", DataType::Int16, false),
         Field::new("run_file_name", DataType::Utf8, false),
         Field::new("scan", DataType::List(scan_item.clone()), false),
+        Field::new("is_decoy", DataType::Boolean, false),
     ];
     let scans = ListArray::try_new(
         scan_item,
@@ -364,6 +369,9 @@ fn write_rows(path: &Path, rows: &[Row], with_pep: bool) {
             rows.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(),
         )),
         Arc::new(scans),
+        Arc::new(BooleanArray::from(
+            rows.iter().map(|r| r.decoy).collect::<Vec<_>>(),
+        )),
     ];
     if with_pep {
         fields.push(Field::new(
@@ -479,6 +487,68 @@ fn a_table_without_rows_of_the_mzml_run_is_refused() {
     let (ok, stderr, _) = localize_rows("norun", &rows, true, &[]);
     assert!(!ok, "a table of another run must be refused");
     assert!(stderr.contains("run_file_name"), "{stderr}");
+}
+
+#[test]
+fn decoy_rows_are_not_localized_and_pass_through_unchanged() {
+    let mut rows = rep1_rows();
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.decoy = i % 3 == 0;
+    }
+    let decoys = rows.iter().filter(|r| r.decoy).count();
+    let (ok, stderr, out) = localize_rows("decoys", &rows, true, &[]);
+    assert!(ok, "{stderr}");
+    let (ok_all, stderr_all, all) = localize_rows("nodecoys", &rep1_rows(), true, &[]);
+    assert!(ok_all, "{stderr_all}");
+    assert_eq!(out.len(), all.len());
+    for (i, r) in rows.iter().enumerate() {
+        if r.decoy {
+            assert!(out[i].1.is_empty(), "decoy row {i} was localized");
+        } else {
+            assert_eq!(out[i], all[i], "target row {i} changed");
+        }
+    }
+    assert!(
+        stderr.contains(&format!("{decoys} decoy PSM row(s)")),
+        "{stderr}"
+    );
+
+    let (ok, stderr, _) = localize_rows("decoyslx", &rows, true, &LUCXOR_ARGS);
+    let (ok_all, stderr_all, _) = localize_rows("nodecoyslx", &rep1_rows(), true, &LUCXOR_ARGS);
+    assert!(ok && ok_all, "{stderr}\n{stderr_all}");
+    assert!(
+        training_psms(&stderr) < training_psms(&stderr_all),
+        "decoy rows must not train the model"
+    );
+}
+
+#[test]
+fn a_run_name_from_two_folders_is_refused() {
+    let rows: Vec<Row> = rep1_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut r)| {
+            let folder = if i % 2 == 0 { "batch1" } else { "batch2" };
+            r.run = format!("{folder}/{STEM}.raw");
+            r
+        })
+        .collect();
+    let (ok, stderr, _) = localize_rows("twofolders", &rows, true, &[]);
+    assert!(!ok, "a run name from two folders must be refused");
+    assert!(
+        stderr.contains("different folders") && stderr.contains("batch2"),
+        "{stderr}"
+    );
+
+    let rows: Vec<Row> = rep1_rows()
+        .into_iter()
+        .map(|mut r| {
+            r.run = format!("batch1/{STEM}.raw");
+            r
+        })
+        .collect();
+    let (ok, stderr, _) = localize_rows("onefolder", &rows, true, &[]);
+    assert!(ok, "{stderr}");
 }
 
 #[test]

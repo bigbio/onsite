@@ -76,6 +76,9 @@ pub struct QpxPsmTable {
     pub psms: Vec<PsmRecord>,
     pub candidates: Vec<Vec<ModificationCandidate>>,
     pub candidates_null: Vec<bool>,
+    /// Null elements inside `modification_candidates` (or a candidate's `scores`) lists, which
+    /// are skipped when reading and therefore not written back.
+    pub null_elements_skipped: usize,
 }
 
 /// Extensions of spectrum files stripped by [`run_stem`] (compared in lower case).
@@ -228,7 +231,7 @@ fn opt_f64(arr: Option<&ArrayRef>, row: usize) -> Option<f64> {
     (!a.is_null(row)).then(|| f64_at_any(Some(a), row, f64::NAN))
 }
 
-fn read_scores(arr: Option<&ArrayRef>, row: usize) -> Vec<AdditionalScore> {
+fn read_scores(arr: Option<&ArrayRef>, row: usize, skipped: &mut usize) -> Vec<AdditionalScore> {
     let Some(list) = arr.and_then(|a| a.as_any().downcast_ref::<ListArray>()) else {
         return Vec::new();
     };
@@ -239,7 +242,9 @@ fn read_scores(arr: Option<&ArrayRef>, row: usize) -> Vec<AdditionalScore> {
     let Some(st) = values.as_any().downcast_ref::<StructArray>() else {
         return Vec::new();
     };
+    *skipped += st.null_count();
     (0..st.len())
+        .filter(|&i| !st.is_null(i))
         .map(|i| AdditionalScore {
             score_name: str_at_any(st.column_by_name("score_name"), i),
             score_value: f64_at_any(st.column_by_name("score_value"), i, f64::NAN),
@@ -251,7 +256,12 @@ fn read_scores(arr: Option<&ArrayRef>, row: usize) -> Vec<AdditionalScore> {
         .collect()
 }
 
-fn read_candidates_row(col: Option<&ArrayRef>, row: usize) -> Vec<ModificationCandidate> {
+/// Candidates of one row; null list elements are skipped and counted in `skipped`.
+fn read_candidates_row(
+    col: Option<&ArrayRef>,
+    row: usize,
+    skipped: &mut usize,
+) -> Vec<ModificationCandidate> {
     let Some(list) = col.and_then(|a| a.as_any().downcast_ref::<ListArray>()) else {
         return Vec::new();
     };
@@ -263,8 +273,10 @@ fn read_candidates_row(col: Option<&ArrayRef>, row: usize) -> Vec<ModificationCa
         return Vec::new();
     };
     let c = |n: &str| st.column_by_name(n);
-    (0..st.len())
-        .map(|i| ModificationCandidate {
+    *skipped += st.null_count();
+    let mut out = Vec::with_capacity(st.len());
+    for i in (0..st.len()).filter(|&i| !st.is_null(i)) {
+        out.push(ModificationCandidate {
             position: i32_at_any(c("position"), i, 0),
             amino_acid: opt_str(c("amino_acid"), i),
             name: str_at_any(c("name"), i),
@@ -273,9 +285,20 @@ fn read_candidates_row(col: Option<&ArrayRef>, row: usize) -> Vec<ModificationCa
             probability: opt_f64(c("probability"), i),
             assigned: bool_at_any(c("assigned"), i, false),
             alternative_group: opt_i32(c("alternative_group"), i),
-            scores: read_scores(c("scores"), i),
-        })
-        .collect()
+            scores: read_scores(c("scores"), i, skipped),
+        });
+    }
+    out
+}
+
+/// `modification_candidates` must be a `List<Struct>` whose `scores` field, when present, is a
+/// `List<Struct>` as well; other layouts (for example `LargeList`) are refused.
+fn check_candidates_type(dt: &DataType) -> Result<(), QpxError> {
+    let (_, fields) = list_item(dt, CANDIDATES_COLUMN)?;
+    if let Some(scores) = fields.iter().find(|f| f.name() == "scores") {
+        list_item(scores.data_type(), &format!("{CANDIDATES_COLUMN}.scores"))?;
+    }
+    Ok(())
 }
 
 /// Read a QPX PSM table: PSM fields used for localization and existing candidates per row.
@@ -295,11 +318,15 @@ pub fn read_qpx_psms<P: AsRef<Path>>(path: P) -> Result<QpxPsmTable, QpxError> {
     if let Ok(field) = schema.field_with_name("scan") {
         check_scan_type(field.data_type())?;
     }
+    if let Ok(field) = schema.field_with_name(CANDIDATES_COLUMN) {
+        check_candidates_type(field.data_type())?;
+    }
     let batches: Vec<RecordBatch> = builder.build()?.collect::<Result<Vec<_>, _>>()?;
     let n_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut psms = Vec::with_capacity(n_rows);
     let mut candidates = Vec::with_capacity(n_rows);
     let mut candidates_null = Vec::with_capacity(n_rows);
+    let mut null_elements_skipped = 0usize;
     for batch in &batches {
         let cand_col = batch.column_by_name(CANDIDATES_COLUMN);
         for row in 0..batch.num_rows() {
@@ -312,7 +339,11 @@ pub fn read_qpx_psms<P: AsRef<Path>>(path: P) -> Result<QpxPsmTable, QpxError> {
                 }
             })?;
             psms.push(read_psm_row(batch, row, psms.len(), scan));
-            candidates.push(read_candidates_row(cand_col, row));
+            candidates.push(read_candidates_row(
+                cand_col,
+                row,
+                &mut null_elements_skipped,
+            ));
             candidates_null.push(cand_col.is_none_or(|c| c.is_null(row)));
         }
     }
@@ -323,6 +354,7 @@ pub fn read_qpx_psms<P: AsRef<Path>>(path: P) -> Result<QpxPsmTable, QpxError> {
         psms,
         candidates,
         candidates_null,
+        null_elements_skipped,
     })
 }
 
@@ -363,7 +395,7 @@ fn list_item(dt: &DataType, column: &str) -> Result<(FieldRef, Fields), QpxError
     }
     Err(QpxError::UnsupportedSchema(
         column.to_string(),
-        dt.to_string(),
+        format!("{dt}; expected a List of Struct"),
     ))
 }
 

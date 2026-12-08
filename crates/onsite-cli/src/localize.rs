@@ -3,7 +3,7 @@
 //! With `--score lucxor` the LucXor delta score, FLRs and site scores are added.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -308,21 +308,61 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
 /// is; logs how many rows of other runs are passed through.
 fn rows_of_run(table: &QpxPsmTable, mzml: &Path, id_file: &Path) -> Result<Vec<usize>, String> {
     let run = run_stem(&mzml.to_string_lossy());
-    let rows: Vec<usize> = table
+    let of_run: Vec<usize> = table
         .psms
         .iter()
         .enumerate()
         .filter(|(_, p)| run_stem(&p.reference_file_name) == run)
         .map(|(i, _)| i)
         .collect();
-    if rows.is_empty() {
+    if of_run.is_empty() {
         return Err(format!(
             "{}: no PSM row has run_file_name '{run}' (the run of {}); give the mzML of a run in the table",
             id_file.display(),
             mzml.display()
         ));
     }
-    let others = table.psms.len() - rows.len();
+    let folder = |name: &str| {
+        name.rsplit_once(['/', '\\'])
+            .map_or("", |(f, _)| f)
+            .to_string()
+    };
+    let folders: BTreeSet<String> = of_run
+        .iter()
+        .map(|&i| folder(&table.psms[i].reference_file_name))
+        .collect();
+    if folders.len() > 1 {
+        let names: BTreeSet<&str> = of_run
+            .iter()
+            .map(|&i| table.psms[i].reference_file_name.as_str())
+            .collect();
+        return Err(format!(
+            "{}: run_file_name values from different folders match the run '{run}' of {}: {}; \
+             split the table by run or give the files unique names",
+            id_file.display(),
+            mzml.display(),
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let rows: Vec<usize> = of_run
+        .iter()
+        .copied()
+        .filter(|&i| !table.psms[i].is_decoy)
+        .collect();
+    let decoys = of_run.len() - rows.len();
+    if rows.is_empty() {
+        return Err(format!(
+            "{}: every PSM row of run '{run}' is a decoy (is_decoy = true); nothing to localize",
+            id_file.display()
+        ));
+    }
+    if decoys > 0 {
+        log::info!(
+            target: "input",
+            "{decoys} decoy PSM row(s) of run '{run}' passed through unchanged"
+        );
+    }
+    let others = table.psms.len() - of_run.len();
     if others > 0 {
         log::info!(
             target: "input",
@@ -375,6 +415,13 @@ fn run_localize_qpx(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let table = read_qpx_psms(&args.id_file)?;
     log::info!(target: "input", "loaded {} PSMs from {}", table.psms.len(), args.id_file.display());
+    if table.null_elements_skipped > 0 {
+        log::warn!(
+            target: "input",
+            "{} null element(s) in modification_candidates lists were skipped and are not written back",
+            table.null_elements_skipped
+        );
+    }
     let selected = rows_of_run(&table, &args.in_file, &args.id_file)?;
     let psms: Cow<[PsmRecord]> = if selected.len() == table.psms.len() {
         Cow::Borrowed(&table.psms)

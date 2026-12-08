@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use arrow::array::{
     new_empty_array, new_null_array, Array, ArrayRef, Float32Array, Float64Array, Int16Array,
-    Int32Array, LargeListArray, ListArray, StringArray,
+    Int32Array, LargeListArray, ListArray, StringArray, StructArray, UInt16Array, UInt8Array,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use onsite_core::psm::{AdditionalScore, ModificationCandidate};
-use onsite_io::qpx::default_candidates_field;
+use onsite_io::qpx::{build_candidates_array, default_candidates_field};
 use onsite_io::{read_qpx_psms, write_qpx_with_candidates};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
@@ -503,4 +503,158 @@ fn a_failed_rename_leaves_no_temporary_file() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
     assert!(out.join("inside").is_dir());
+}
+
+#[test]
+fn unsigned_scan_and_charge_columns_are_read() {
+    let dir = temp_dir("unsigned");
+    let src = dir.join("u.psm.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("peptidoform", DataType::Utf8, false),
+        Field::new("charge", DataType::UInt8, false),
+        Field::new("run_file_name", DataType::Utf8, false),
+        Field::new("scan", DataType::UInt16, false),
+    ]));
+    write_batch(
+        &src,
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["AK[UNIMOD:1]K", "AK[UNIMOD:1]K"])),
+            Arc::new(UInt8Array::from(vec![2u8, 3])),
+            Arc::new(StringArray::from(vec!["r", "r"])),
+            Arc::new(UInt16Array::from(vec![7u16, 65_000])),
+        ],
+    );
+    let table = read_qpx_psms(&src).unwrap();
+    assert_eq!(table.psms[0].precursor_charge, 2);
+    assert_eq!(table.psms[1].precursor_charge, 3);
+    assert_eq!(table.psms[0].scan, 7);
+    assert_eq!(table.psms[1].scan, 65_000);
+}
+
+/// `default_candidates_field` with the outer list, or the `scores` list, as `LargeList`.
+fn large_list_candidates_field(outer: bool) -> Field {
+    let DataType::List(item) = default_candidates_field().data_type().clone() else {
+        panic!("list field");
+    };
+    let DataType::Struct(fields) = item.data_type().clone() else {
+        panic!("struct item");
+    };
+    let fields: Vec<Field> = fields
+        .iter()
+        .map(|f| match (f.name().as_str(), f.data_type()) {
+            ("scores", DataType::List(s)) if !outer => {
+                Field::new("scores", DataType::LargeList(s.clone()), true)
+            }
+            _ => f.as_ref().clone(),
+        })
+        .collect();
+    let item = Arc::new(Field::new("element", DataType::Struct(fields.into()), true));
+    let dt = if outer {
+        DataType::LargeList(item)
+    } else {
+        DataType::List(item)
+    };
+    Field::new("modification_candidates", dt, true)
+}
+
+#[test]
+fn large_list_candidates_are_refused_when_read() {
+    let dir = temp_dir("large_list_candidates");
+    let src = dir.join("l.psm.parquet");
+    for outer in [true, false] {
+        let field = large_list_candidates_field(outer);
+        write_with_candidates(&src, field.clone(), new_null_array(field.data_type(), 2));
+        let err = read_qpx_psms(&src).unwrap_err().to_string();
+        assert!(
+            err.contains("modification_candidates") && err.contains("LargeList"),
+            "{err}"
+        );
+        assert!(err.contains("expected a List of Struct"), "{err}");
+        if !outer {
+            assert!(err.contains("modification_candidates.scores"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn null_candidate_elements_are_skipped_and_counted() {
+    let dir = temp_dir("null_elements");
+    let src = dir.join("n.psm.parquet");
+    let field = default_candidates_field();
+    let mut with_null_score = acetyl(2, 0.97, true);
+    with_null_score.scores.push(AdditionalScore {
+        score_name: "x".to_string(),
+        score_value: 1.0,
+        higher_better: None,
+    });
+    let rows = vec![
+        vec![
+            with_null_score,
+            acetyl(10, 0.02, false),
+            acetyl(3, 0.01, false),
+        ],
+        Vec::new(),
+    ];
+    let full = build_candidates_array(&field, &rows, &[false, false]).unwrap();
+    let list = full.as_any().downcast_ref::<ListArray>().unwrap();
+    let DataType::List(item) = field.data_type() else {
+        panic!("list field");
+    };
+    let st = list
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    // The second score of the first candidate is null.
+    let scores_col = st.column_by_name("scores").unwrap();
+    let scores = scores_col.as_any().downcast_ref::<ListArray>().unwrap();
+    let DataType::List(score_item) = scores.data_type() else {
+        panic!("scores list");
+    };
+    let score_st = scores
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    let mut score_valid = vec![true; score_st.len()];
+    score_valid[1] = false;
+    let score_st = StructArray::try_new(
+        score_st.fields().clone(),
+        score_st.columns().to_vec(),
+        Some(NullBuffer::from(score_valid)),
+    )
+    .unwrap();
+    let scores = ListArray::try_new(
+        score_item.clone(),
+        scores.offsets().clone(),
+        Arc::new(score_st),
+        scores.nulls().cloned(),
+    )
+    .unwrap();
+    let mut columns = st.columns().to_vec();
+    let at = st
+        .fields()
+        .iter()
+        .position(|f| f.name() == "scores")
+        .unwrap();
+    columns[at] = Arc::new(scores);
+    // The second candidate of the first row is null.
+    let st = StructArray::try_new(
+        st.fields().clone(),
+        columns,
+        Some(NullBuffer::from(vec![true, false, true])),
+    )
+    .unwrap();
+    let values =
+        ListArray::try_new(item.clone(), list.offsets().clone(), Arc::new(st), None).unwrap();
+    write_with_candidates(&src, field, Arc::new(values));
+
+    let table = read_qpx_psms(&src).unwrap();
+    assert_eq!(table.null_elements_skipped, 2);
+    assert_eq!(table.candidates[0].len(), 2);
+    assert_eq!(table.candidates[0][0].position, 2);
+    assert_eq!(table.candidates[0][0].scores, acetyl(2, 0.97, true).scores);
+    assert_eq!(table.candidates[0][1].position, 3);
+    assert!(table.candidates[1].is_empty());
 }
