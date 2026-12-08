@@ -92,6 +92,12 @@ Defaults that matter: `localize` without neutral losses and with the isoform cap
 threshold of 1 - PEP >= 0.95. The idparquet input of the phospho commands is converted row by
 row from the QPX table, with score 1 - PEP.
 
+`onsite lucxor` writes the LucXor delta score only inside `Luciphor_site_scores`: the score of the
+top site is the delta, so the delta is the largest value of that list. The score column of its
+idParquet output keeps the input score (1 - PEP here), because the idParquet writer does not update
+it. The `lucxor` delta, ties and delta tertiles on this page are taken from `Luciphor_site_scores`.
+Writing the delta to the score column is a separate fix.
+
 **Uncertainty.** 95 % intervals from a bootstrap over runs (200 resamples of runs with
 replacement within each class, percentile intervals, seed fixed). The synthetic K and phospho-Y
 pools have only 2 or 3 runs, so their intervals describe run-to-run spread, not sampling error of a
@@ -112,7 +118,7 @@ same denominator.
 |---|---|---:|---:|---:|---:|---:|---|---|---:|---|
 | Phospho-Y | `ascore` | 32,461 | 31,508 | 151 | 802 | 0 | 97.1 (96.7-97.9) | 96.8-97.9 | 99.5 | 97.1 (32,461) |
 | Phospho-Y | `phosphors` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
-| Phospho-Y | `lucxor` | 32,461 | 31,443 | 1,018 | 0 | 0 | 96.9 (96.4-98.0) | 96.6-98.7 | 96.9 | 96.9 (32,461) |
+| Phospho-Y | `lucxor` | 32,461 | 31,144 | 726 | 591 | 0 | 95.9 (95.4-97.5) | 95.7-97.6 | 97.7 | 95.9 (32,461) |
 | Phospho-Y | `localize` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
 | Phospho-Y | `localize --score lucxor` | 32,461 | 31,903 | 15 | 543 | 0 | 98.3 (98.2-98.5) | 98.2-98.6 | 99.95 | 98.3 (32,461) |
 | Acetyl-K | `localize` | 21,606 | 21,197 | 107 | 302 | 0 | 98.1 (97.5-99.1) | 97.8-98.3 | 99.5 | (2) |
@@ -134,8 +140,8 @@ same denominator.
 
 - Phospho-Y is the only class where all five algorithms ran on the same PSMs. `localize` and
   `phosphors` give identical outcomes (same isoform model). `localize --score lucxor` has the
-  fewest wrong calls (15) and the highest accuracy; `lucxor` never reports a tie and has 1,018
-  wrong calls.
+  fewest wrong calls (15) and the highest accuracy; `lucxor` has 726 wrong calls and 591 ties
+  (LucXor delta 0).
 - On the synthetic K classes `localize --score lucxor` reports many more ties than `localize`
   (acetyl-K 1,511 vs 302, methyl-K 3,669 vs 1,368) and about as many or fewer wrong calls; without
   ties both are at 99.3-99.9 %. These ties are PSMs whose top site scores are equal or whose
@@ -173,6 +179,10 @@ tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
   local FLR below 0.01 means 99.8-100 % correct on phospho-Y, the synthetic K classes and both
   biological K/R sets. On synthetic citrullination it does not: 98.9 % below 0.01, but 82.8 % of
   the 8,217 PSMs at a local FLR of 0.25 or more are also correct.
+- The phospho command `lucxor` separates as well: its local FLR below 0.01 is 99.97 % correct
+  (22,420 PSMs) and at 0.25 or more 4.7 % (676 PSMs); by LucXor delta, the lowest
+  third (delta below 7.6) is 87.9 % correct, the middle third (7.6-25.1) 99.95 % and the top third
+  100 %.
 - On biological citrullination every scored PSM has a local and global FLR of at least 0.25
   (343 PSMs), so no FLR threshold passes any of them. This was observed; its cause was not
   analysed.
@@ -183,6 +193,7 @@ tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
 
 At a global FLR threshold, the estimate is the mean local FLR of the passing PSMs; the observed
 error is the share of passing PSMs whose top site is not the reference (ties count as errors).
+The share of hard PSMs is passing PSMs / all hard PSMs with a reference site.
 
 | Class | Algorithm | Global FLR <= | Passing PSMs | Share of hard % | Estimated % | Observed % (bootstrap 95 %) |
 |---|---|---:|---:|---:|---:|---|
@@ -192,9 +203,9 @@ error is the share of passing PSMs whose top site is not the reference (ties cou
 | Acetyl-K | `localize --score lucxor` | 0.05 | 19,337 | 89.5 | 0.01 | 0.06 (0.04-0.08) |
 | Methyl-K | `localize --score lucxor` | 0.05 | 22,970 | 86.1 | 0.59 | 0.64 (0.25-0.83) |
 | GG-K | `localize --score lucxor` | 0.05 | 17,682 | 91.8 | 0.10 | 0.29 (0.22-0.42) |
-| Citrullination | `localize --score lucxor` | 0.01 | 12,934 | 58.2 | 0.85 | 2.91 |
-| Citrullination | `localize --score lucxor` | 0.05 | 14,765 | 66.5 | 4.09 | 6.41 (5.29-7.52) |
-| Citrullination | `localize --score lucxor` | 0.10 | 15,208 | 68.5 | 5.50 | 7.38 |
+| Citrullination | `localize --score lucxor` | 0.01 | 12,934 | 57.9 | 0.85 | 2.91 |
+| Citrullination | `localize --score lucxor` | 0.05 | 14,765 | 66.1 | 4.09 | 6.41 (5.29-7.52) |
+| Citrullination | `localize --score lucxor` | 0.10 | 15,208 | 68.1 | 5.50 | 7.38 |
 | GG-K, biological* | `localize --score lucxor` | 0.05 | 23,548 | 97.7 | 0.40 | 0.23 (0.17-0.31) |
 | Methyl-K/R, biological* | `localize --score lucxor` | 0.05 | 29,902 | 93.7 | 1.58 | 1.03 (0.92-1.15) |
 | Citrullination, biological* | `localize --score lucxor` | 0.01-0.10 | 0 | 0 | - | - |
@@ -235,7 +246,7 @@ classes.
 
 Hard PSMs scored by both algorithms with no tie in either. `ascore`, `phosphors`, `localize` and
 `localize --score lucxor` agree with each other on 99.5-100 % of these PSMs; `lucxor` agrees with
-the others on 96.6-97.1 %. For the other classes, `localize` and `localize --score lucxor` agree on
+the others on 97.0-97.3 %. For the other classes, `localize` and `localize --score lucxor` agree on
 99.1-99.9 % of PSMs for the synthetic K classes, 97.8-99.4 % for the biological K/R sets and
 94.7 % (93.6-95.8 %) for synthetic citrullination ([`data/agreement.tsv`](data/agreement.tsv)).
 
@@ -267,8 +278,10 @@ For comparison on phospho-Y: `ascore` 0.11 / 0.06, `phosphors` 0.13 / 0.06 and `
 ### Determinism
 
 For every class and algorithm, the one-thread and four-thread outputs give the same top site and
-the same scores (compared to 9 decimals) for every PSM. The per-site score lists were not part of
-this comparison. Phospho LucXor output with four threads is also pinned byte for byte by the test
+the same scores (compared to 9 decimals) for every PSM. For `lucxor` the comparison includes the
+per-site scores (`Luciphor_site_scores`, and with them the delta) and the local and global FLR:
+identical for all 40,833 phospho-Y PSMs. For the other algorithms the per-site score lists were not
+compared. Phospho LucXor output with four threads is also pinned byte for byte by the test
 `lucxor_hcd_four_threads_output_is_stable`.
 
 ## Which score to filter on, per class
@@ -315,8 +328,10 @@ Other notes:
   pinned by the golden tests instead.
 - One synthetic citrullination run with spectra but no PSMs was skipped; the bootstrap of that set
   resamples the 63 runs that have hard PSMs.
-- The determinism comparison covered the top site and the PSM-level scores, not the per-site score
-  lists.
+- The plan defined a `lucxor` tie as a delta score of 0 in the score column. That column holds the
+  input score (see [Protocol](#protocol)), so the delta is taken from `Luciphor_site_scores`.
+- The determinism comparison covered the top site and the PSM-level scores; the per-site score
+  lists were compared for `lucxor` only.
 
 ## Files
 
