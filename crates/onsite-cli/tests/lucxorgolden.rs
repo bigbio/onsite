@@ -149,7 +149,8 @@ fn golden_tsv(tag: &str, subcommand: &str, metas: &[&str], params: &[&str]) -> S
     tsv
 }
 
-/// Compares `actual` against the fixture and panics with the first differing line.
+/// Compares `actual` against the fixture line by line, ignoring line endings, and panics with
+/// the first differing line.
 fn assert_matches_fixture(actual: &str, fixture: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -166,10 +167,9 @@ fn assert_matches_fixture(actual: &str, fixture: &str) {
     loop {
         match (got.next(), want.next()) {
             (Some(g), Some(w)) if g == w => line += 1,
-            (None, None) => panic!(
-                "output differs from {} only in line endings",
-                path.display()
-            ),
+            // `lines` drops a trailing `\r`, so a fixture checked out with CRLF line endings
+            // matches as long as every line does.
+            (None, None) => return,
             (g, w) => panic!(
                 "output differs from {} at line {line}\n  expected: {}\n  actual:   {}",
                 path.display(),

@@ -224,10 +224,9 @@ fn assert_matches_fixture(actual: &str, fixture: &str) {
     loop {
         match (got.next(), want.next()) {
             (Some(g), Some(w)) if g == w || same_up_to_rounding(g, w) => line += 1,
-            (None, None) => panic!(
-                "output differs from {} only in line endings",
-                path.display()
-            ),
+            // `lines` drops a trailing `\r`, so a fixture checked out with CRLF line endings
+            // matches as long as every line does.
+            (None, None) => return,
             (g, w) => panic!(
                 "output differs from {} at line {line}\n  expected: {}\n  actual:   {}",
                 path.display(),
