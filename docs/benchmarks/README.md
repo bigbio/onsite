@@ -55,8 +55,10 @@ about errors every engine shares; they are marked with * below.
 
 **Outcome of a PSM.** The top site of each algorithm is compared with the reference: correct,
 wrong, or tie (several sites share the top score, or the LucXor delta score is 0). A tie is not a
-wrong call, but it is not a localization either; the accuracy below counts ties as not correct,
-and a second column leaves them out.
+wrong call, but it is not a localization either. A PSM the algorithm did not score is "not
+scored". Accuracy is always correct / all hard PSMs with a reference site, so ties and unscored
+PSMs count as not correct; a second column gives correct / (correct + wrong), leaving ties and
+unscored PSMs out.
 
 ## Protocol
 
@@ -102,31 +104,31 @@ stripped sequences.
 
 ![Top-site outcome per class and algorithm](img/outcomes.png)
 
-Accuracy is correct / PSMs evaluated (hard PSMs with a reference site that the algorithm scored).
-The figure uses all hard PSMs with a reference site as denominator, so unscored PSMs show as
-their own segment.
+Accuracy is correct / all hard PSMs with a reference site ("With reference"); unscored PSMs are
+counted in their own column and as not correct. Bootstrap intervals and 80 % subsets use the
+same denominator.
 
-| Class | Algorithm | Scored / hard | Evaluated | Correct | Wrong | Tie | Accuracy % (bootstrap 95 %) | 80 % subsets | Excl. ties % | Internal-hard % (n) |
+| Class | Algorithm | With reference | Correct | Wrong | Tie | Not scored | Accuracy % (bootstrap 95 %) | 80 % subsets | Excl. ties and not scored % | Internal-hard % (n) |
 |---|---|---:|---:|---:|---:|---:|---|---|---:|---|
-| Phospho-Y | `ascore` | 32,947 / 32,947 | 32,461 | 31,508 | 151 | 802 | 97.1 (96.7-97.9) | 96.8-97.9 | 99.5 | 97.1 (32,461) |
-| Phospho-Y | `phosphors` | 32,947 / 32,947 | 32,461 | 30,638 | 79 | 1,744 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
-| Phospho-Y | `lucxor` | 32,947 / 32,947 | 32,461 | 31,443 | 1,018 | 0 | 96.9 (96.4-98.0) | 96.6-98.7 | 96.9 | 96.9 (32,461) |
-| Phospho-Y | `localize` | 32,947 / 32,947 | 32,461 | 30,638 | 79 | 1,744 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
-| Phospho-Y | `localize --score lucxor` | 32,947 / 32,947 | 32,461 | 31,903 | 15 | 543 | 98.3 (98.2-98.5) | 98.2-98.6 | 99.95 | 98.3 (32,461) |
-| Acetyl-K | `localize` | 21,618 / 21,618 | 21,606 | 21,197 | 107 | 302 | 98.1 (97.5-99.1) | 97.8-98.3 | 99.5 | (2) |
-| Acetyl-K | `localize --score lucxor` | 21,618 / 21,618 | 21,606 | 20,084 | 11 | 1,511 | 93.0 (90.7-95.2) | 92.2-92.8 | 99.9 | (2) |
-| Methyl-K | `localize` | 26,816 / 26,816 | 26,667 | 25,120 | 179 | 1,368 | 94.2 (89.1-96.4) | 93.5-94.6 | 99.3 | (0) |
-| Methyl-K | `localize --score lucxor` | 26,816 / 26,816 | 26,667 | 22,842 | 156 | 3,669 | 85.7 (82.4-87.0) | 83.4-87.9 | 99.3 | (0) |
-| GG-K | `localize` | 19,741 / 19,741 | 19,263 | 18,894 | 67 | 302 | 98.1 (98.0-98.3) | 98.1-98.3 | 99.6 | (0) |
-| GG-K | `localize --score lucxor` | 19,741 / 19,741 | 19,263 | 18,318 | 78 | 867 | 95.1 (94.7-95.6) | 94.4-95.1 | 99.6 | (0) |
-| Citrullination | `localize` | 24,206 / 24,206 | 22,348 | 21,301 | 397 | 650 | 95.3 (94.5-96.2) | 95.3-95.5 | 98.2 | 89.5 (7,240) |
-| Citrullination | `localize --score lucxor` | 24,055 / 24,206 | 22,217 | 20,164 | 1,277 | 776 | 90.8 (89.1-92.5) | 90.5-91.2 | 94.0 | 84.4 (7,186) |
-| GG-K, biological* | `localize` | 24,107 / 24,107 | 24,107 | 23,326 | 115 | 666 | 96.8 (96.5-97.1) | 96.6-96.9 | 99.5 | 93.6 (2,608) |
-| GG-K, biological* | `localize --score lucxor` | 24,102 / 24,107 | 24,102 | 23,506 | 60 | 536 | 97.5 (97.3-97.7) | 97.4-97.6 | 99.7 | 97.3 (2,607) |
-| Methyl-K/R, biological* | `localize` | 31,903 / 31,903 | 31,903 | 29,721 | 571 | 1,611 | 93.2 (92.7-93.5) | 92.9-93.5 | 98.1 | 88.2 (7,295) |
-| Methyl-K/R, biological* | `localize --score lucxor` | 31,903 / 31,903 | 31,903 | 29,609 | 315 | 1,979 | 92.8 (92.4-93.2) | 92.7-92.9 | 98.9 | 91.8 (7,295) |
-| Citrullination, biological* | `localize` | 577 / 577 | 577 | 508 | 14 | 55 | 88.0 (85.1-90.5) | 88.0-89.8 | 97.3 | 87.7 (563) |
-| Citrullination, biological* | `localize --score lucxor` | 343 / 577 | 343 | 340 | 0 | 3 | 99.1 (98.2-99.8) | 98.9-99.3 | 100 | 99.4 (334) |
+| Phospho-Y | `ascore` | 32,461 | 31,508 | 151 | 802 | 0 | 97.1 (96.7-97.9) | 96.8-97.9 | 99.5 | 97.1 (32,461) |
+| Phospho-Y | `phosphors` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
+| Phospho-Y | `lucxor` | 32,461 | 31,443 | 1,018 | 0 | 0 | 96.9 (96.4-98.0) | 96.6-98.7 | 96.9 | 96.9 (32,461) |
+| Phospho-Y | `localize` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
+| Phospho-Y | `localize --score lucxor` | 32,461 | 31,903 | 15 | 543 | 0 | 98.3 (98.2-98.5) | 98.2-98.6 | 99.95 | 98.3 (32,461) |
+| Acetyl-K | `localize` | 21,606 | 21,197 | 107 | 302 | 0 | 98.1 (97.5-99.1) | 97.8-98.3 | 99.5 | (2) |
+| Acetyl-K | `localize --score lucxor` | 21,606 | 20,084 | 11 | 1,511 | 0 | 93.0 (90.7-95.2) | 92.2-92.8 | 99.95 | (2) |
+| Methyl-K | `localize` | 26,667 | 25,120 | 179 | 1,368 | 0 | 94.2 (89.1-96.4) | 93.5-94.6 | 99.3 | (0) |
+| Methyl-K | `localize --score lucxor` | 26,667 | 22,842 | 156 | 3,669 | 0 | 85.7 (82.4-87.0) | 83.4-87.9 | 99.3 | (0) |
+| GG-K | `localize` | 19,263 | 18,894 | 67 | 302 | 0 | 98.1 (98.0-98.3) | 98.1-98.3 | 99.6 | (0) |
+| GG-K | `localize --score lucxor` | 19,263 | 18,318 | 78 | 867 | 0 | 95.1 (94.7-95.6) | 94.4-95.1 | 99.6 | (0) |
+| Citrullination | `localize` | 22,348 | 21,301 | 397 | 650 | 0 | 95.3 (94.5-96.2) | 95.3-95.5 | 98.2 | 89.5 (7,240) |
+| Citrullination | `localize --score lucxor` | 22,348 | 20,164 | 1,277 | 776 | 131 | 90.2 (88.6-92.1) | 90.1-90.6 | 94.0 | 83.8 (7,240) |
+| GG-K, biological* | `localize` | 24,107 | 23,326 | 115 | 666 | 0 | 96.8 (96.5-97.1) | 96.6-96.9 | 99.5 | 93.6 (2,608) |
+| GG-K, biological* | `localize --score lucxor` | 24,107 | 23,506 | 60 | 536 | 5 | 97.5 (97.2-97.7) | 97.4-97.6 | 99.7 | 97.2 (2,608) |
+| Methyl-K/R, biological* | `localize` | 31,903 | 29,721 | 571 | 1,611 | 0 | 93.2 (92.7-93.5) | 92.9-93.5 | 98.1 | 88.2 (7,295) |
+| Methyl-K/R, biological* | `localize --score lucxor` | 31,903 | 29,609 | 315 | 1,979 | 0 | 92.8 (92.4-93.2) | 92.7-92.9 | 98.9 | 91.8 (7,295) |
+| Citrullination, biological* | `localize` | 577 | 508 | 14 | 55 | 0 | 88.0 (85.1-90.5) | 88.0-89.8 | 97.3 | 87.7 (563) |
+| Citrullination, biological* | `localize --score lucxor` | 577 | 340 | 0 | 3 | 234 | 58.9 (34.9-77.1) | 60.1-62.3 | 100 | 59.0 (563) |
 
 \* agreement with the search engines, not accuracy.
 
@@ -139,13 +141,15 @@ their own segment.
   ties both are at 99.3-99.9 %. These ties are PSMs whose top site scores are equal or whose
   LucXor delta score is 0.
 - Citrullination is the class where `localize --score lucxor` is worse than `localize` in wrong
-  calls, not only in ties: 1,277 vs 397 on the synthetic peptides, and 84.4 % vs 89.5 % on the
+  calls, not only in ties: 1,277 vs 397 on the synthetic peptides, and 83.8 % vs 89.5 % on the
   internal-hard subset.
 - `localize --score lucxor` leaves PSMs unscored when the LucXor model of a class cannot be fitted
   in a run: fewer than 50 training PSMs in every charge state. This happened in 12 of the 68
   synthetic citrullination runs (151 hard PSMs), 12 of the 22 biological citrullination runs
   (234 hard PSMs, 41 % of the set) and 1 of the 17 GG-K runs (5 hard PSMs). The log names the
-  class and the reason; `localize` without `--score` scores these PSMs.
+  class and the reason; `localize` without `--score` scores these PSMs. On biological
+  citrullination this puts `--score lucxor` at 58.9 % (40.6 % not scored), although 340 of the
+  343 PSMs it scores agree with the engines.
 
 ### Accuracy by the algorithm's own score
 
@@ -153,7 +157,8 @@ their own segment.
 
 ![localize --score lucxor: accuracy by local FLR](img/tiers_lucxor.png)
 
-Full bins, including the probability bins of `localize`, the global-FLR bins and the LucXor delta
+Each bin holds the PSMs that have that score, so unscored PSMs are in no bin; accuracy in a bin
+is correct / PSMs in the bin, ties counted as not correct. Full bins, including the probability bins of `localize`, the global-FLR bins and the LucXor delta
 tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
 
 - The score gap of `localize` separates well in every class. Below 10 dB the top site is right in
@@ -318,7 +323,7 @@ Other notes:
 - [`data/`](data/): `counts.tsv` (PSMs per class), `coverage_top1.tsv` (outcomes),
   `tiers.tsv` (accuracy by score bin), `flr_honesty.tsv` (FLR estimate vs observed error; for the
   supplement rows `threshold` is the probability and `estimated_flr` the decoy-residue estimate),
-  `agreement.tsv`, `cost.tsv`, `bootstrap.tsv` (95 % intervals), `subsamples.tsv` (80 % sequence
-  subsets), `determinism.tsv` (PSMs with the same result with 1 and 4 threads).
+  `agreement.tsv`, `cost.tsv`, `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
+  accuracy definition above), `determinism.tsv` (PSMs with the same result with 1 and 4 threads).
 - [`plots.py`](plots.py): `python3 plots.py` writes the figures in [`img/`](img/) (PNG at 200 dpi
   and SVG; needs matplotlib and numpy).
