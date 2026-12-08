@@ -165,7 +165,7 @@ pub(crate) struct DecoyFlrArgs {
     pub out_prefix: Option<String>,
 }
 
-fn configure_threads(threads: usize) -> usize {
+pub(crate) fn configure_threads(threads: usize) -> usize {
     let n = if threads == 0 {
         std::thread::available_parallelism()
             .map(|p| p.get())

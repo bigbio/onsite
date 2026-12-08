@@ -58,3 +58,27 @@
   year: 2024
   journal: Nature Methods
   doi: 10.1038/s41592-024-02343-1
+- key: camacho2023_ptm_evidence
+  authors: Camacho OM, Ramsbottom KA, Collins A, Jones AR
+  title: "Assessing Multiple Evidence Streams to Decide on Confidence for Identification of Post-Translational Modifications, within and Across Data Sets"
+  year: 2023
+  journal: Journal of Proteome Research
+  doi: 10.1021/acs.jproteome.2c00823
+- key: trelle2008_acetyllysine
+  authors: Trelle MB, Jensen ON
+  title: Utility of immonium ions for assignment of epsilon-N-acetyllysine-containing peptides by tandem mass spectrometry
+  year: 2008
+  journal: Analytical Chemistry
+  doi: 10.1021/ac800005n
+- key: halim2014_oxonium
+  authors: Halim A, Westerlind U, Pett C, Schorlemer M, Rüetschi U, Brinkmalm G, Sihlbom C, Lengqvist J, Larson G, Nilsson J
+  title: Assignment of saccharide identities through analysis of oxonium ion fragmentation profiles in LC-MS/MS of glycopeptides
+  year: 2014
+  journal: Journal of Proteome Research
+  doi: 10.1021/pr500898r
+- key: hao2009_citrulline
+  authors: Hao G, Wang D, Gu J, Shen Q, Gross SS, Wang Y
+  title: "Neutral loss of isocyanic acid in peptide CID spectra: a novel diagnostic marker for mass spectrometric identification of protein citrullination"
+  year: 2009
+  journal: Journal of the American Society for Mass Spectrometry
+  doi: 10.1016/j.jasms.2008.12.012

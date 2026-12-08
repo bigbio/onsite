@@ -1,6 +1,7 @@
 //! Command-line entrypoint for `onsite` PTM site localization.
 
 mod commands;
+mod localize;
 mod logging;
 
 use std::process::ExitCode;
@@ -58,6 +59,8 @@ enum Commands {
     /// Compute unified pAla decoy-amino-acid global FLR across AScore, PhosphoRS, and LucXor [cite:ramsbottom2022_ptm_flr].
     #[command(name = "decoy-flr")]
     DecoyFlr(DecoyFlrArgs),
+    /// Site localization of any PTM-table modification (PhosphoRS isoform model [cite:taus2011_phosphors]), written as QPX modification candidates.
+    Localize(localize::LocalizeArgs),
 }
 
 fn normalize_legacy_args() -> Vec<String> {
@@ -96,6 +99,7 @@ fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Lucxor(args) => commands::run_lucxor(args),
         Commands::All(args) => commands::run_all(args),
         Commands::DecoyFlr(args) => commands::run_decoy_flr(args),
+        Commands::Localize(args) => localize::run_localize(args),
     }
 }
 

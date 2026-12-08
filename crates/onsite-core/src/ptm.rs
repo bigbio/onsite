@@ -1,0 +1,413 @@
+//! Data-driven table of localizable modifications, keyed by Unimod accession.
+//!
+//! Each row of `data/ptms.tsv` names a Unimod modification, the residues it is localized on,
+//! the decoy residue used for the decoy-amino-acid FLR [cite:ramsbottom2022_ptm_flr]
+//! [cite:camacho2023_ptm_evidence], the activation types under which the modification is lost
+//! before backbone cleavage, extra neutral losses, and diagnostic ions. Masses and neutral losses
+//! of each site come from the embedded Unimod/OpenMS database (`ModDb`); extra losses and
+//! diagnostic ions are elemental formulas whose masses are computed with `formula_mono_mass`.
+//! Diagnostic ions recorded here: acetyl-lysine immonium ions [cite:trelle2008_acetyllysine],
+//! HexNAc oxonium ions [cite:halim2014_oxonium]; the citrulline isocyanic acid loss
+//! [cite:hao2009_citrulline] comes from the Unimod entry.
+
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
+use thiserror::Error;
+
+use crate::chemistry::{formula_mono_mass, ModDb, ModEntry, NeutralLoss, PROTON_MASS};
+use crate::proforma::{CvNamespace, ModKind, Modification};
+
+const EMBEDDED_TABLE: &str = include_str!("../data/ptms.tsv");
+
+/// Column names of the PTM table, in order.
+pub const PTM_TABLE_COLUMNS: [&str; 6] = [
+    "unimod",
+    "residues",
+    "decoy",
+    "labile",
+    "losses",
+    "diagnostic",
+];
+
+static EMBEDDED: OnceLock<Result<PtmTable, String>> = OnceLock::new();
+
+#[derive(Debug, Error)]
+pub enum PtmTableError {
+    #[error("PTM table line {line}: {msg}")]
+    Invalid { line: usize, msg: String },
+    #[error("embedded PTM table is invalid: {0}")]
+    Embedded(String),
+}
+
+/// Mass shift and neutral losses a modification adds to one residue.
+#[derive(Debug, Clone)]
+pub struct SiteChemistry {
+    pub residue: u8,
+    pub mass: f64,
+    pub losses: Vec<NeutralLoss>,
+}
+
+/// One localizable modification: target residues, decoy residue, lability, diagnostic ions.
+#[derive(Debug, Clone)]
+pub struct PtmRule {
+    pub unimod: u32,
+    pub accession: String,
+    pub name: String,
+    pub sites: Vec<SiteChemistry>,
+    pub decoy: SiteChemistry,
+    pub labile_under: Vec<String>,
+    pub diagnostic_formulas: Vec<String>,
+    pub diagnostic_mz: Vec<f64>,
+}
+
+impl PtmRule {
+    pub fn target_site(&self, aa: u8) -> Option<&SiteChemistry> {
+        let u = aa.to_ascii_uppercase();
+        self.sites.iter().find(|s| s.residue == u)
+    }
+
+    pub fn decoy_site(&self, aa: u8) -> Option<&SiteChemistry> {
+        (aa.to_ascii_uppercase() == self.decoy.residue).then_some(&self.decoy)
+    }
+
+    pub fn is_target_residue(&self, aa: u8) -> bool {
+        self.target_site(aa).is_some()
+    }
+
+    pub fn is_decoy_residue(&self, aa: u8) -> bool {
+        aa.to_ascii_uppercase() == self.decoy.residue
+    }
+
+    /// Mass shift of the modification on its first target residue (Da).
+    pub fn mass(&self) -> f64 {
+        self.sites.first().map_or(self.decoy.mass, |s| s.mass)
+    }
+
+    pub fn is_labile_under(&self, activation: &str) -> bool {
+        self.labile_under
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(activation))
+    }
+
+    pub fn decoy_name(&self) -> String {
+        format!("{}Decoy", self.name)
+    }
+
+    /// The modification as a Unimod CV term, for building isoforms.
+    pub fn modification(&self) -> Modification {
+        Modification {
+            kind: ModKind::Cv {
+                cv: CvNamespace::Unimod,
+                accession: Cow::Owned(self.accession.clone()),
+                name: Some(Cow::Owned(self.name.clone())),
+            },
+            mono_mass: Some(self.mass()),
+            localization: None,
+        }
+    }
+
+    /// True when `m` is this modification (Unimod accession or name).
+    pub fn matches(&self, m: &Modification) -> bool {
+        if m.is_info_only() {
+            return false;
+        }
+        if let Some(acc) = m.unimod_accession() {
+            return acc.eq_ignore_ascii_case(&self.accession);
+        }
+        m.canonical_name().eq_ignore_ascii_case(&self.name)
+    }
+}
+
+/// Parsed PTM table.
+#[derive(Debug, Clone)]
+pub struct PtmTable {
+    rules: Vec<PtmRule>,
+}
+
+impl PtmTable {
+    /// The table compiled into the library (`data/ptms.tsv`).
+    pub fn embedded() -> Result<&'static PtmTable, PtmTableError> {
+        EMBEDDED
+            .get_or_init(|| PtmTable::parse(EMBEDDED_TABLE).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| PtmTableError::Embedded(e.clone()))
+    }
+
+    /// Keep a table for the whole process so that rules can be borrowed as `'static`.
+    pub fn leak(self) -> &'static PtmTable {
+        Box::leak(Box::new(self))
+    }
+
+    pub fn rules(&self) -> &[PtmRule] {
+        &self.rules
+    }
+
+    pub fn get(&self, unimod: u32) -> Option<&PtmRule> {
+        self.rules.iter().find(|r| r.unimod == unimod)
+    }
+
+    /// Parse a tab-separated table with the header [`PTM_TABLE_COLUMNS`].
+    pub fn parse(text: &str) -> Result<Self, PtmTableError> {
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty());
+        let Some((_, header)) = lines.next() else {
+            return Err(PtmTableError::Invalid {
+                line: 1,
+                msg: "empty table".to_string(),
+            });
+        };
+        let cols: Vec<&str> = header.split('\t').map(str::trim).collect();
+        if cols != PTM_TABLE_COLUMNS {
+            return Err(PtmTableError::Invalid {
+                line: 1,
+                msg: format!("header must be {}", PTM_TABLE_COLUMNS.join("\\t")),
+            });
+        }
+        let mut rules: Vec<PtmRule> = Vec::new();
+        for (idx, line) in lines {
+            let line_no = idx + 1;
+            let rule =
+                parse_row(line).map_err(|msg| PtmTableError::Invalid { line: line_no, msg })?;
+            if rules.iter().any(|r| r.unimod == rule.unimod) {
+                return Err(PtmTableError::Invalid {
+                    line: line_no,
+                    msg: format!("duplicate row for UNIMOD:{}", rule.unimod),
+                });
+            }
+            rules.push(rule);
+        }
+        Ok(Self { rules })
+    }
+}
+
+/// Parse `UNIMOD:21`, `unimod:21` or `21` into a Unimod number.
+pub fn parse_unimod_accession(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    let num = t
+        .strip_prefix("UNIMOD:")
+        .or_else(|| t.strip_prefix("unimod:"))
+        .or_else(|| t.strip_prefix("UniMod:"))
+        .unwrap_or(t);
+    num.parse::<u32>().ok()
+}
+
+fn split_list(field: &str) -> impl Iterator<Item = &str> {
+    field.split(',').map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn parse_residue(c: char) -> Result<u8, String> {
+    if c.is_ascii_uppercase() && crate::chemistry::residue_internal_mass(c as u8).is_some() {
+        Ok(c as u8)
+    } else {
+        Err(format!("'{c}' is not a standard residue"))
+    }
+}
+
+/// The Unimod entry of `unimod` on the side chain of `residue` (not terminus-specific).
+fn side_chain_entry(db: &ModDb, unimod: u32, residue: char) -> Option<&ModEntry> {
+    db.entries()
+        .iter()
+        .find(|e| e.unimod_num == Some(unimod) && e.origin == residue && e.term_spec == 0)
+}
+
+fn parse_row(line: &str) -> Result<PtmRule, String> {
+    let f: Vec<&str> = line.split('\t').map(str::trim).collect();
+    if f.len() != PTM_TABLE_COLUMNS.len() {
+        return Err(format!(
+            "expected {} columns, found {}",
+            PTM_TABLE_COLUMNS.len(),
+            f.len()
+        ));
+    }
+    let unimod: u32 = f[0]
+        .parse()
+        .map_err(|_| format!("unimod '{}' is not a number", f[0]))?;
+    let accession = format!("UNIMOD:{unimod}");
+    let db = ModDb::global();
+
+    let mut extra: Vec<(u8, NeutralLoss)> = Vec::new();
+    for item in split_list(f[4]) {
+        let (res, formula) = item
+            .split_once(':')
+            .ok_or_else(|| format!("loss '{item}' must be RESIDUE:FORMULA"))?;
+        let mass = formula_mono_mass(formula)
+            .filter(|m| *m > 0.0)
+            .ok_or_else(|| format!("loss formula '{formula}' is invalid"))?;
+        let res_byte = match res {
+            "*" => b'*',
+            r if r.len() == 1 => parse_residue(r.chars().next().unwrap_or('?'))?,
+            r => return Err(format!("loss residue '{r}' must be one letter or '*'")),
+        };
+        extra.push((
+            res_byte,
+            NeutralLoss {
+                formula: formula.to_string(),
+                mass,
+            },
+        ));
+    }
+
+    let mut sites: Vec<SiteChemistry> = Vec::new();
+    let mut name = String::new();
+    for c in f[1].chars() {
+        let aa = parse_residue(c)?;
+        let entry = side_chain_entry(db, unimod, c)
+            .ok_or_else(|| format!("{accession} has no Unimod side-chain entry on residue {c}"))?;
+        if name.is_empty() {
+            name = db
+                .unimod_to_openms_name(unimod)
+                .unwrap_or(entry.short_name.as_str())
+                .to_string();
+        }
+        let mut losses = entry.losses.clone();
+        for (res, loss) in &extra {
+            if (*res == b'*' || *res == aa) && !losses.iter().any(|l| l.formula == loss.formula) {
+                losses.push(loss.clone());
+            }
+        }
+        if sites.iter().any(|s| s.residue == aa) {
+            return Err(format!("residue {c} listed twice"));
+        }
+        sites.push(SiteChemistry {
+            residue: aa,
+            mass: entry.diff_mono,
+            losses,
+        });
+    }
+    let Some(first) = sites.first().cloned() else {
+        return Err("no target residues".to_string());
+    };
+    if sites.iter().any(|s| (s.mass - first.mass).abs() > 1e-9) {
+        return Err(format!(
+            "{accession} has different masses on its target residues"
+        ));
+    }
+
+    let mut decoy_chars = f[2].chars();
+    let (Some(dc), None) = (decoy_chars.next(), decoy_chars.next()) else {
+        return Err("decoy must be exactly one residue".to_string());
+    };
+    let decoy_res = parse_residue(dc)?;
+    if sites.iter().any(|s| s.residue == decoy_res) {
+        return Err(format!("decoy residue {dc} is also a target residue"));
+    }
+    if side_chain_entry(db, unimod, dc).is_some() {
+        return Err(format!(
+            "decoy residue {dc} is a Unimod site of {accession}, so it can be a real site"
+        ));
+    }
+
+    let labile_under: Vec<String> = split_list(f[3]).map(str::to_ascii_uppercase).collect();
+
+    let mut diagnostic_formulas = Vec::new();
+    let mut diagnostic_mz = Vec::new();
+    for formula in split_list(f[5]) {
+        let m = formula_mono_mass(formula)
+            .filter(|m| *m > 0.0)
+            .ok_or_else(|| format!("diagnostic formula '{formula}' is invalid"))?;
+        diagnostic_formulas.push(formula.to_string());
+        diagnostic_mz.push(m + PROTON_MASS);
+    }
+
+    Ok(PtmRule {
+        unimod,
+        accession,
+        name,
+        decoy: SiteChemistry {
+            residue: decoy_res,
+            mass: first.mass,
+            losses: first.losses.clone(),
+        },
+        sites,
+        labile_under,
+        diagnostic_formulas,
+        diagnostic_mz,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_table_parses_and_decoys_are_never_targets() {
+        let table = PtmTable::embedded().map_err(|e| e.to_string()).unwrap();
+        assert!(table.rules().len() >= 8);
+        for r in table.rules() {
+            assert!(!r.is_target_residue(r.decoy.residue), "{}", r.name);
+            assert!(!r.sites.is_empty());
+        }
+    }
+
+    #[test]
+    fn masses_come_from_unimod_entries() {
+        let table = PtmTable::embedded().unwrap();
+        let acetyl = table.get(1).unwrap();
+        assert_eq!(acetyl.name, "Acetyl");
+        assert!((acetyl.mass() - 42.010565).abs() < 1e-9);
+        let phospho = table.get(21).unwrap();
+        assert!((phospho.decoy.mass - 79.966331).abs() < 1e-9);
+        assert_eq!(phospho.decoy.residue, b'A');
+    }
+
+    #[test]
+    fn diagnostic_ions_are_protonated_formula_masses() {
+        let table = PtmTable::embedded().unwrap();
+        let acetyl = table.get(1).unwrap();
+        assert!((acetyl.diagnostic_mz[0] - 126.0913).abs() < 5e-4);
+        assert!((acetyl.diagnostic_mz[1] - 143.1179).abs() < 5e-4);
+        let hexnac = table.get(43).unwrap();
+        assert!((hexnac.diagnostic_mz[0] - 204.0867).abs() < 5e-4);
+        assert!(hexnac.is_labile_under("hcd"));
+        assert!(!hexnac.is_labile_under("ETD"));
+    }
+
+    #[test]
+    fn a_decoy_that_unimod_lists_as_a_site_is_rejected() {
+        let text = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n1\tK\tS\t\t\t\n";
+        let err = PtmTable::parse(text).unwrap_err().to_string();
+        assert!(err.contains("can be a real site"), "{err}");
+    }
+
+    #[test]
+    fn malformed_rows_are_rejected_with_the_line_number() {
+        let bad_header = "unimod\tresidues\n1\tK\n";
+        assert!(PtmTable::parse(bad_header).is_err());
+        let unknown_site = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n21\tW\tA\t\t\t\n";
+        let err = PtmTable::parse(unknown_site).unwrap_err().to_string();
+        assert!(err.contains("line 2"), "{err}");
+        let dup =
+            "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n1\tK\tA\t\t\t\n1\tK\tA\t\t\t\n";
+        assert!(PtmTable::parse(dup).is_err());
+    }
+
+    #[test]
+    fn extra_losses_attach_to_their_residue_only() {
+        let text = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n34\tKR\tA\t\tR:C1H5N1\t\n";
+        let t = PtmTable::parse(text).unwrap();
+        let r = t.get(34).unwrap();
+        assert!(r
+            .target_site(b'R')
+            .unwrap()
+            .losses
+            .iter()
+            .any(|l| l.formula == "C1H5N1"));
+        assert!(!r
+            .target_site(b'K')
+            .unwrap()
+            .losses
+            .iter()
+            .any(|l| l.formula == "C1H5N1"));
+    }
+
+    #[test]
+    fn unimod_accessions_parse_in_all_spellings() {
+        assert_eq!(parse_unimod_accession("UNIMOD:121"), Some(121));
+        assert_eq!(parse_unimod_accession("unimod:1"), Some(1));
+        assert_eq!(parse_unimod_accession("34"), Some(34));
+        assert_eq!(parse_unimod_accession("Acetyl"), None);
+    }
+}

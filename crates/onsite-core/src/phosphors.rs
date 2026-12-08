@@ -543,15 +543,17 @@ fn build_isomer_sequence(
     iso
 }
 
-struct StreamingScoreAccum {
-    potential_sites: Vec<usize>,
-    log_total: f64,
-    site_log_sum: Vec<f64>,
-    best_pep_with: Vec<Option<f64>>,
-    best_pep_without: Vec<Option<f64>>,
-    best_big_p: f64,
-    best_sites: Vec<usize>,
-    scored_count: usize,
+/// Running isoform posterior: per candidate site, the log-sum of `1 / P` over isoforms that
+/// place the modification there, plus the best isoform and PhosphoRS site delta scores.
+pub(crate) struct StreamingScoreAccum {
+    pub(crate) potential_sites: Vec<usize>,
+    pub(crate) log_total: f64,
+    pub(crate) site_log_sum: Vec<f64>,
+    pub(crate) best_pep_with: Vec<Option<f64>>,
+    pub(crate) best_pep_without: Vec<Option<f64>>,
+    pub(crate) best_big_p: f64,
+    pub(crate) best_sites: Vec<usize>,
+    pub(crate) scored_count: usize,
     raw_isomers: Vec<(Vec<usize>, f64, f64)>,
     keep_raw: bool,
 }
@@ -728,7 +730,29 @@ fn compute_phosphors_inner(
     }
 
     let backbone = PreparedBackbone::from_peptidoform(&base_no_phospho, config.add_decoys).ok()?;
+    let accum = score_isomer_space(
+        &backbone,
+        &potential_sites,
+        num_mods,
+        n_combos,
+        spectrum,
+        config,
+        collect_isomers,
+    )?;
+    accum.finalize(seq, &base_no_phospho, config.add_decoys)
+}
 
+/// Score every isoform placing `num_mods` modifications on `potential_sites` with the PhosphoRS
+/// binomial model (peak-depth optimisation, cumulative binomial per isoform) [cite:taus2011_phosphors].
+pub(crate) fn score_isomer_space(
+    backbone: &PreparedBackbone,
+    potential_sites: &[usize],
+    num_mods: usize,
+    n_combos: u64,
+    spectrum: &Spectrum,
+    config: &PhosphoRSConfig,
+    collect_isomers: bool,
+) -> Option<StreamingScoreAccum> {
     let mut raw_peaks: Vec<Peak> = spectrum
         .peaks
         .iter()
@@ -781,7 +805,7 @@ fn compute_phosphors_inner(
         Vec::new()
     };
 
-    let mut mz_buf: Vec<f64> = Vec::with_capacity(seq.len().saturating_mul(6));
+    let mut mz_buf: Vec<f64> = Vec::with_capacity(backbone.residues.len().saturating_mul(6));
     let mut bins_buf: Vec<i64> = Vec::with_capacity(32);
 
     let reduced_peaks = if config.enable_peak_depth_optimization {
@@ -790,7 +814,7 @@ fn compute_phosphors_inner(
             config.fragment_tolerance,
             config.fragment_method_ppm,
         );
-        for_each_combination(&potential_sites, num_mods, |sites| {
+        for_each_combination(potential_sites, num_mods, |sites| {
             backbone.fill_phosphors_mz(
                 sites,
                 prec_z_depth,
@@ -826,7 +850,7 @@ fn compute_phosphors_inner(
     let p_calc = getp_style(red_mz.len(), w, tol_da_for_p);
 
     let keep_raw = collect_isomers && n_combos <= MAX_MATERIALIZED_ISOMERS;
-    let mut accum = StreamingScoreAccum::new(potential_sites.clone(), keep_raw, n_combos as usize);
+    let mut accum = StreamingScoreAccum::new(potential_sites.to_vec(), keep_raw, n_combos as usize);
 
     let mut score_theo = |sites: &[usize], theo: &[f64]| {
         if theo.is_empty() {
@@ -847,7 +871,7 @@ fn compute_phosphors_inner(
             score_theo(sites, theo);
         }
     } else {
-        for_each_combination(&potential_sites, num_mods, |sites| {
+        for_each_combination(potential_sites, num_mods, |sites| {
             backbone.fill_phosphors_mz(
                 sites,
                 prec_z_depth,
@@ -859,7 +883,7 @@ fn compute_phosphors_inner(
         });
     }
 
-    accum.finalize(seq, &base_no_phospho, config.add_decoys)
+    Some(accum)
 }
 
 fn restore_terminal_mods(orig: &PeptideSequence, target: &mut PeptideSequence) {

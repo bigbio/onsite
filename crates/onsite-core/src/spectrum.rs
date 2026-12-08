@@ -4,6 +4,7 @@ use crate::chemistry::{
     residue_internal_mass, residue_neutral_losses, ChemistryError, ModDb, Modification,
     NeutralLoss, PeptideSequence, PHOSPHO_MASS, PROTON_MASS, WATER_MASS,
 };
+use crate::ptm::PtmRule;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Peak {
@@ -336,6 +337,10 @@ fn with_site_mask<R>(len: usize, sites: &[usize], f: impl FnOnce(&[bool]) -> R) 
 }
 
 /// Precomputed per-residue masses and neutral losses for fast zero-alloc permutation scoring.
+///
+/// `phospho_masses` and `phospho_losses` hold, per residue, the mass shift and neutral losses
+/// the target modification adds when an isoform places it there; `site_loss_filter_mass` is the
+/// neutral loss (the whole modification) that PhosphoRS-style fragment lists leave out.
 #[derive(Debug, Clone)]
 pub struct PreparedBackbone {
     pub residues: Vec<u8>,
@@ -343,6 +348,7 @@ pub struct PreparedBackbone {
     pub base_res_losses: Vec<Vec<(&'static str, f64)>>,
     pub phospho_masses: Vec<f64>,
     pub phospho_losses: Vec<&'static [NeutralLoss]>,
+    pub site_loss_filter_mass: f64,
     pub nterm_mass: f64,
     pub cterm_mass: f64,
 }
@@ -395,6 +401,53 @@ impl PreparedBackbone {
             base_res_losses,
             phospho_masses,
             phospho_losses,
+            site_loss_filter_mass: PHOSPHO_MASS,
+            nterm_mass,
+            cterm_mass,
+        })
+    }
+
+    /// Backbone whose candidate residues carry the mass and losses of `rule` (and of its decoy
+    /// residue when `add_decoys`); terminal modifications of `base` stay in the b/y masses.
+    pub fn from_rule(
+        base: &PeptideSequence,
+        rule: &'static PtmRule,
+        add_decoys: bool,
+    ) -> Result<Self, ChemistryError> {
+        let (base_res_masses, flat_losses, loss_ends) =
+            collect_residue_masses_and_losses(base, true)?;
+        let len = base.len();
+        let mut base_res_losses = Vec::with_capacity(len);
+        let mut site_masses = Vec::with_capacity(len);
+        let mut site_losses: Vec<&'static [NeutralLoss]> = Vec::with_capacity(len);
+        for (idx, &aa) in base.residues.iter().enumerate() {
+            let start = if idx == 0 { 0 } else { loss_ends[idx - 1] };
+            base_res_losses.push(flat_losses[start..loss_ends[idx]].to_vec());
+            let site = match rule.target_site(aa) {
+                Some(chem) => Some(chem),
+                None if add_decoys => rule.decoy_site(aa),
+                None => None,
+            };
+            match site {
+                Some(chem) => {
+                    site_masses.push(chem.mass);
+                    site_losses.push(chem.losses.as_slice());
+                }
+                None => {
+                    site_masses.push(0.0);
+                    site_losses.push(&[]);
+                }
+            }
+        }
+        let nterm_mass = terminal_mass(base.nterm_mods.iter().chain(base.global_nterm_mods()))?;
+        let cterm_mass = terminal_mass(base.cterm_mods.iter().chain(base.global_cterm_mods()))?;
+        Ok(Self {
+            residues: base.residues.clone(),
+            base_res_masses,
+            base_res_losses,
+            phospho_masses: site_masses,
+            phospho_losses: site_losses,
+            site_loss_filter_mass: rule.mass(),
             nterm_mass,
             cterm_mass,
         })
@@ -483,7 +536,8 @@ impl PreparedBackbone {
                 }
                 if add_neutral_losses {
                     for (_, lm) in losses.iter() {
-                        if lm > 0.0 && (lm - PHOSPHO_MASS).abs() <= loss_filter_tol_da {
+                        if lm > 0.0 && (lm - self.site_loss_filter_mass).abs() <= loss_filter_tol_da
+                        {
                             continue;
                         }
                         let loss_mz = (acc - lm + zf * PROTON_MASS) / zf;
