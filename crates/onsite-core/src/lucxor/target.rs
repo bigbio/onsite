@@ -55,8 +55,11 @@ impl LucXorTarget {
         }
     }
 
-    /// The modification of a PTM-table row. Neutral losses of its sites are used only when the
-    /// modification is labile under `activation`.
+    /// The modification of a PTM-table row. The neutral losses of its sites are added only when
+    /// the modification is labile under `activation`; otherwise the target has no neutral losses.
+    /// `onsite localize` refuses classes that are labile under the given activation, so the
+    /// targets it scores never carry neutral losses (phospho included: the H3PO4 loss of
+    /// [`Self::phospho`] is not applied to the PTM-table phospho class).
     pub fn from_rule(rule: &'static PtmRule, activation: &str) -> Self {
         let labile = rule.is_labile_under(activation);
         let mut neutral_losses: Vec<f64> = Vec::new();

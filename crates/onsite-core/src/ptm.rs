@@ -30,6 +30,9 @@ pub const PTM_TABLE_COLUMNS: [&str; 6] = [
     "diagnostic",
 ];
 
+/// Activation names accepted in the `labile` column (compared case-insensitively).
+pub const ACTIVATIONS: [&str; 4] = ["HCD", "CID", "ETD", "EThcD"];
+
 static EMBEDDED: OnceLock<Result<PtmTable, String>> = OnceLock::new();
 
 #[derive(Debug, Error)]
@@ -262,6 +265,12 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
             r if r.len() == 1 => parse_residue(r.chars().next().unwrap_or('?'))?,
             r => return Err(format!("loss residue '{r}' must be one letter or '*'")),
         };
+        if res_byte != b'*' && !f[1].as_bytes().contains(&res_byte) {
+            return Err(format!(
+                "loss residue {res} is not a target residue ({})",
+                f[1]
+            ));
+        }
         extra.push((
             res_byte,
             NeutralLoss {
@@ -309,7 +318,19 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
 
     let decoy = parse_decoy(f[2], &sites, db, unimod, &accession)?;
 
-    let labile_under: Vec<String> = split_list(f[3]).map(str::to_ascii_uppercase).collect();
+    let mut labile_under: Vec<String> = Vec::new();
+    for activation in split_list(f[3]) {
+        if !ACTIVATIONS
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(activation))
+        {
+            return Err(format!(
+                "labile activation '{activation}' is not one of {}",
+                ACTIVATIONS.join(", ")
+            ));
+        }
+        labile_under.push(activation.to_ascii_uppercase());
+    }
 
     let mut diagnostic_formulas = Vec::new();
     let mut diagnostic_mz = Vec::new();
@@ -459,5 +480,22 @@ mod tests {
         assert_eq!(parse_unimod_accession("unimod:1"), Some(1));
         assert_eq!(parse_unimod_accession("34"), Some(34));
         assert_eq!(parse_unimod_accession("Acetyl"), None);
+    }
+
+    #[test]
+    fn unknown_activations_in_the_labile_column_are_rejected() {
+        let text = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n43\tST\tA\tHCD,HDC\t\t\n";
+        let err = PtmTable::parse(text).unwrap_err().to_string();
+        assert!(err.contains("HDC"), "{err}");
+        let ok = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n43\tST\tA\thcd,CID,ETD,EThcD\t\t\n";
+        let rule = PtmTable::parse(ok).unwrap().get(43).unwrap().clone();
+        assert!(rule.is_labile_under("EThcD") && rule.is_labile_under("hcd"));
+    }
+
+    #[test]
+    fn a_loss_on_a_residue_that_is_not_a_target_is_rejected() {
+        let text = "unimod\tresidues\tdecoy\tlabile\tlosses\tdiagnostic\n34\tK\tA\t\tR:C1H5N1\t\n";
+        let err = PtmTable::parse(text).unwrap_err().to_string();
+        assert!(err.contains("loss residue R"), "{err}");
     }
 }

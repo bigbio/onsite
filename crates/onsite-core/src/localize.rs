@@ -33,6 +33,8 @@ pub const LUCXOR_LOCAL_FLR_SCORE: &str = "onsite_lucxor_local_flr";
 pub const LUCXOR_GLOBAL_FLR_SCORE: &str = "onsite_lucxor_global_flr";
 /// Candidate score: LucXor score of the best placement with the site minus the best without it.
 pub const LUCXOR_SITE_SCORE: &str = "onsite_lucxor_site_score";
+/// Isoform limit applied when `max_permutations` is 0 (no user limit), the same as LucXor's.
+pub const ISOFORM_SAFETY_CAP: u64 = 1_000_000;
 
 #[derive(Debug, Clone)]
 pub struct LocalizeConfig {
@@ -136,23 +138,41 @@ fn count_diagnostic_ions(spectrum: &Spectrum, rule: &PtmRule, config: &LocalizeC
         .count()
 }
 
+/// Why [`localize`] gave no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unscored {
+    /// More isoforms than `max_permutations` (or [`ISOFORM_SAFETY_CAP`] when it is 0).
+    TooManyIsoforms,
+    Other,
+}
+
 /// Localize the `rule` modifications of `seq` on `spectrum`. `None` when the peptide carries no
-/// such modification, has fewer candidate sites than modifications, or cannot be scored.
+/// such modification, has fewer candidate sites than modifications, has more isoforms than
+/// `max_permutations` ([`ISOFORM_SAFETY_CAP`] when it is 0), or cannot be scored.
 pub fn localize(
     seq: &PeptideSequence,
     spectrum: &Spectrum,
     rule: &'static PtmRule,
     config: &LocalizeConfig,
 ) -> Option<SiteResult> {
+    localize_checked(seq, spectrum, rule, config).ok()
+}
+
+fn localize_checked(
+    seq: &PeptideSequence,
+    spectrum: &Spectrum,
+    rule: &'static PtmRule,
+    config: &LocalizeConfig,
+) -> Result<SiteResult, Unscored> {
     if !config.fragment_tolerance.is_finite()
         || config.fragment_tolerance <= 0.0
         || spectrum.is_empty()
     {
-        return None;
+        return Err(Unscored::Other);
     }
     let num_mods = count_target_events(seq, rule);
     if num_mods == 0 {
-        return None;
+        return Err(Unscored::Other);
     }
     let base = without_rule(seq, rule);
     let potential_sites: Vec<usize> = base
@@ -166,7 +186,7 @@ pub fn localize(
         })
         .collect();
     if potential_sites.len() < num_mods {
-        return None;
+        return Err(Unscored::Other);
     }
     let decoy: Vec<bool> = potential_sites
         .iter()
@@ -175,7 +195,7 @@ pub fn localize(
     let diagnostic_ions = count_diagnostic_ions(spectrum, rule, config);
 
     if potential_sites.len() == num_mods {
-        return Some(SiteResult {
+        return Ok(SiteResult {
             probabilities: vec![1.0; num_mods],
             deltas: vec![None; num_mods],
             best_sites: potential_sites.clone(),
@@ -188,10 +208,18 @@ pub fn localize(
     }
 
     let n_combos = binomial_coeff_u64(potential_sites.len(), num_mods);
-    if n_combos == 0 || (config.max_permutations > 0 && n_combos > config.max_permutations as u64) {
-        return None;
+    if n_combos == 0 {
+        return Err(Unscored::Other);
     }
-    let backbone = PreparedBackbone::from_rule(&base, rule, config.add_decoys).ok()?;
+    let limit = match config.max_permutations {
+        0 => ISOFORM_SAFETY_CAP,
+        n => n as u64,
+    };
+    if n_combos > limit {
+        return Err(Unscored::TooManyIsoforms);
+    }
+    let backbone =
+        PreparedBackbone::from_rule(&base, rule, config.add_decoys).map_err(|_| Unscored::Other)?;
     let accum = score_isomer_space(
         &backbone,
         &potential_sites,
@@ -200,9 +228,10 @@ pub fn localize(
         spectrum,
         &config.scorer(),
         false,
-    )?;
+    )
+    .ok_or(Unscored::Other)?;
     if accum.scored_count == 0 {
-        return None;
+        return Err(Unscored::Other);
     }
     let probabilities = accum
         .site_log_sum
@@ -221,7 +250,7 @@ pub fn localize(
         .zip(accum.best_pep_without.iter())
         .map(|(with, without)| with.map(|bw| without.map_or(bw, |bwo| bw - bwo)))
         .collect();
-    Some(SiteResult {
+    Ok(SiteResult {
         sites: potential_sites,
         decoy,
         probabilities,
@@ -356,6 +385,8 @@ pub struct LocalizeRunStats {
     pub parse_errors: usize,
     pub best_decoy: usize,
     pub relocated: usize,
+    /// Localizations skipped for having more isoforms than the limit (also in `unscored`).
+    pub too_many_isoforms: usize,
 }
 
 #[derive(Default)]
@@ -364,6 +395,7 @@ struct Tally {
     ambiguous: usize,
     unambiguous: usize,
     unscored: usize,
+    too_many_isoforms: usize,
     missing_spectrum: bool,
     parse_error: bool,
     best_decoy: usize,
@@ -403,9 +435,13 @@ where
     };
     let mut group = 1i32;
     for rule in active {
-        let Some(res) = localize(&seq, spectrum, rule, config) else {
-            t.unscored += 1;
-            continue;
+        let res = match localize_checked(&seq, spectrum, rule, config) {
+            Ok(res) => res,
+            Err(reason) => {
+                t.unscored += 1;
+                t.too_many_isoforms += usize::from(reason == Unscored::TooManyIsoforms);
+                continue;
+            }
         };
         if res.ambiguous {
             t.ambiguous += 1;
@@ -458,6 +494,7 @@ where
         stats.ambiguous += t.ambiguous;
         stats.unambiguous += t.unambiguous;
         stats.unscored += t.unscored;
+        stats.too_many_isoforms += t.too_many_isoforms;
         stats.missing_spectrum += usize::from(t.missing_spectrum);
         stats.parse_errors += usize::from(t.parse_error);
         stats.best_decoy += t.best_decoy;

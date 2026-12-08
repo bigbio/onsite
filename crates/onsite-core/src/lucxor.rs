@@ -577,11 +577,12 @@ where
         };
         if p.num_pps > 0 && p.num_rps > 0 {
             target_count += 1;
-            let passes = if higher_better {
-                p.input_score >= model_thresh
-            } else {
-                p.input_score <= model_thresh
-            };
+            let passes = p.input_score.is_finite()
+                && if higher_better {
+                    p.input_score >= model_thresh
+                } else {
+                    p.input_score <= model_thresh
+                };
             if passes {
                 train_indices.push(idx);
             }

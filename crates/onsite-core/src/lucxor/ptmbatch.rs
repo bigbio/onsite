@@ -5,7 +5,9 @@
 //! PSMs [cite:ramsbottom2022_ptm_flr]. The global FLR is made non-increasing in the delta score
 //! (a PSM never gets a higher global FLR than one with a lower delta score); the local FLR is
 //! the LucXor estimate as computed, and it is not monotone in the delta score. A class with too
-//! few PSMs to fit the model is skipped. Unknown modification names are logged once per run.
+//! few PSMs to fit the model, or without any finite PEP or score to choose training PSMs, is
+//! skipped. Only PSMs with a finite score train the model. Unknown modification names are
+//! logged once per run.
 
 use rayon::prelude::*;
 
@@ -59,6 +61,20 @@ where
             continue;
         }
         let class_psms: Vec<PsmRecord> = members.iter().map(|&i| psms[i].clone()).collect();
+        if !class_psms
+            .iter()
+            .any(|p| p.posterior_error_probability.is_finite() || p.score.is_finite())
+        {
+            log::warn!(
+                target: "lucxor",
+                "UNIMOD:{} ({}) skipped: no usable PEP or score on its {} PSM(s) to choose training PSMs; its candidates carry no LucXor scores",
+                rule.unimod,
+                rule.name,
+                class_psms.len()
+            );
+            stats.skipped_classes.push(rule.unimod);
+            continue;
+        }
         let target = LucXorTarget::from_rule(rule, activation);
         let mut scored = match score_target_batch(&class_psms, &lookup_spectrum, &target, config) {
             Ok(scored) => scored,

@@ -279,3 +279,214 @@ fn lucxor_adds_scores() {
         .collect();
     assert_eq!(to_tsv(&stripped), to_tsv(&localize("plain", &[])));
 }
+
+/// One QPX row: peptidoform, charge, run, scan and PEP (`None` = null).
+struct Row {
+    peptidoform: String,
+    charge: i16,
+    run: String,
+    scan: i32,
+    pep: Option<f64>,
+}
+
+/// The rep1 PSMs as rows of run `STEM` with their idParquet score as PEP.
+fn rep1_rows() -> Vec<Row> {
+    let ds = read_identifications(data_dir().join(format!("{STEM}_comet_perc.idparquet"))).unwrap();
+    ds.psms
+        .iter()
+        .map(|p| Row {
+            peptidoform: p.peptidoform.clone(),
+            charge: p.precursor_charge as i16,
+            run: STEM.to_string(),
+            scan: scan_of(&p.spectrum_reference, p.scan),
+            pep: Some(p.score),
+        })
+        .collect()
+}
+
+/// Writes `rows` as a QPX PSM table, with a PEP column only when `with_pep`.
+fn write_rows(path: &Path, rows: &[Row], with_pep: bool) {
+    let scan_item = Arc::new(Field::new("element", DataType::Int32, true));
+    let mut fields = vec![
+        Field::new("peptidoform", DataType::Utf8, false),
+        Field::new("charge", DataType::Int16, false),
+        Field::new("run_file_name", DataType::Utf8, false),
+        Field::new("scan", DataType::List(scan_item.clone()), false),
+    ];
+    let scans = ListArray::try_new(
+        scan_item,
+        OffsetBuffer::from_lengths(vec![1usize; rows.len()]),
+        Arc::new(Int32Array::from(
+            rows.iter().map(|r| r.scan).collect::<Vec<_>>(),
+        )),
+        None,
+    )
+    .unwrap();
+    let mut cols: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(
+            rows.iter()
+                .map(|r| r.peptidoform.as_str())
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(Int16Array::from(
+            rows.iter().map(|r| r.charge).collect::<Vec<_>>(),
+        )),
+        Arc::new(StringArray::from(
+            rows.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(),
+        )),
+        Arc::new(scans),
+    ];
+    if with_pep {
+        fields.push(Field::new(
+            "posterior_error_probability",
+            DataType::Float64,
+            true,
+        ));
+        cols.push(Arc::new(Float64Array::from(
+            rows.iter().map(|r| r.pep).collect::<Vec<_>>(),
+        )));
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema.clone(), cols).unwrap();
+    let mut w = ArrowWriter::try_new(File::create(path).unwrap(), schema, None).unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+}
+
+/// Runs `onsite localize --ptm UNIMOD:21` on `rows` with `extra` arguments; returns whether it
+/// succeeded, its stderr, and the candidates of every output row (empty on failure).
+fn localize_rows(
+    tag: &str,
+    rows: &[Row],
+    with_pep: bool,
+    extra: &[&str],
+) -> (bool, String, Vec<(String, Vec<ModificationCandidate>)>) {
+    let dir = TempDir::new(tag);
+    let src = dir.0.join("in.psm.parquet");
+    let out = dir.0.join("out.psm.parquet");
+    write_rows(&src, rows, with_pep);
+    let mzml = data_dir().join(format!("{STEM}.mzML"));
+    let res = Command::new(env!("CARGO_BIN_EXE_onsite"))
+        .args([
+            "localize",
+            "-i",
+            mzml.to_str().unwrap(),
+            "-d",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--ptm",
+            "UNIMOD:21",
+            "--threads",
+            "1",
+        ])
+        .args(extra)
+        .output()
+        .expect("failed to execute onsite binary");
+    let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
+    if !res.status.success() {
+        return (false, stderr, Vec::new());
+    }
+    let table = read_qpx_psms(&out).unwrap();
+    let cands = table
+        .psms
+        .iter()
+        .map(|p| p.peptidoform.clone())
+        .zip(table.candidates)
+        .collect();
+    (true, stderr, cands)
+}
+
+/// `training_psms=<n>` of the LucXor summary line.
+fn training_psms(stderr: &str) -> usize {
+    stderr
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("training_psms="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no LucXor summary in:\n{stderr}"))
+}
+
+const LUCXOR_ARGS: [&str; 6] = [
+    "--score",
+    "lucxor",
+    "--min-psms-model",
+    "10",
+    "--modeling-score-threshold",
+    "0.5",
+];
+
+#[test]
+fn rows_of_other_runs_pass_through_unchanged() {
+    let mut rows = rep1_rows();
+    let n = rows.len();
+    let other: Vec<Row> = rep1_rows()
+        .into_iter()
+        .map(|mut r| {
+            r.run = "other_run".to_string();
+            r
+        })
+        .collect();
+    rows.extend(other);
+    let (ok, stderr, out) = localize_rows("tworuns", &rows, true, &[]);
+    assert!(ok, "{stderr}");
+    assert_eq!(out.len(), 2 * n);
+    assert_eq!(to_tsv(&out[..n]), to_tsv(&localize("onerun", &[])));
+    assert!(
+        out[n..].iter().all(|(_, c)| c.is_empty()),
+        "rows of another run were localized"
+    );
+    assert!(stderr.contains(&format!("{n} PSM row(s)")), "{stderr}");
+}
+
+#[test]
+fn a_table_without_rows_of_the_mzml_run_is_refused() {
+    let rows: Vec<Row> = rep1_rows()
+        .into_iter()
+        .map(|mut r| {
+            r.run = "other_run".to_string();
+            r
+        })
+        .collect();
+    let (ok, stderr, _) = localize_rows("norun", &rows, true, &[]);
+    assert!(!ok, "a table of another run must be refused");
+    assert!(stderr.contains("run_file_name"), "{stderr}");
+}
+
+#[test]
+fn etd_and_ethcd_are_refused() {
+    for activation in ["ETD", "EThcD"] {
+        let (ok, stderr, _) =
+            localize_rows("etd", &rep1_rows(), true, &["--activation", activation]);
+        assert!(!ok, "--activation {activation} must be refused");
+        assert!(stderr.contains(activation), "{stderr}");
+    }
+}
+
+#[test]
+fn rows_with_a_null_pep_do_not_train_the_model() {
+    let mut nulls = rep1_rows();
+    let mut failing = rep1_rows();
+    for (i, (a, b)) in nulls.iter_mut().zip(failing.iter_mut()).enumerate() {
+        if i % 4 == 0 {
+            a.pep = None;
+            b.pep = Some(0.9);
+        }
+    }
+    let (ok_a, err_a, _) = localize_rows("nullpep", &nulls, true, &LUCXOR_ARGS);
+    let (ok_b, err_b, _) = localize_rows("highpep", &failing, true, &LUCXOR_ARGS);
+    assert!(ok_a && ok_b, "{err_a}\n{err_b}");
+    let trained = training_psms(&err_b);
+    assert!(trained > 0, "{err_b}");
+    assert_eq!(training_psms(&err_a), trained, "{err_a}");
+}
+
+#[test]
+fn a_table_without_pep_reports_it() {
+    let (ok, stderr, out) = localize_rows("nopep", &rep1_rows(), false, &LUCXOR_ARGS);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("no usable PEP"), "{stderr}");
+    assert!(out.iter().all(|(_, c)| c.iter().all(|c| c
+        .scores
+        .iter()
+        .all(|s| !s.score_name.starts_with("onsite_lucxor")))));
+}

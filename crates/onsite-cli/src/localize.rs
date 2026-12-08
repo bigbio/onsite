@@ -2,9 +2,10 @@
 //! `modification_candidates` (QPX PSM input) or as per-PSM site probability metavalues.
 //! With `--score lucxor` the LucXor delta score, FLRs and site scores are added.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
@@ -21,7 +22,7 @@ use onsite_core::ptm::{parse_unimod_accession, PtmRule, PtmTable};
 use onsite_core::spectrum::Spectrum;
 use onsite_io::{
     detect_output_format, is_qpx_psm_path, merge_candidates, read_identifications, read_qpx_psms,
-    write_identifications, write_qpx_with_candidates, SpectrumStore,
+    run_stem, write_identifications, write_qpx_with_candidates, QpxPsmTable, SpectrumStore,
 };
 
 use crate::TolUnit;
@@ -76,7 +77,8 @@ pub(crate) struct LocalizeArgs {
     /// PTM table replacing the embedded one (same columns as `data/ptms.tsv`).
     #[arg(long = "ptm-table")]
     pub ptm_table: Option<PathBuf>,
-    /// Activation of the spectra; modifications the table marks labile under it are refused.
+    /// Activation of the spectra (HCD or CID; ETD and EThcD are refused); modifications the
+    /// table marks labile under it are refused.
     #[arg(long = "activation", value_enum, default_value_t = ActivationArg::Hcd)]
     pub activation: ActivationArg,
     #[arg(long = "fragment-mass-tolerance", default_value_t = 0.05)]
@@ -95,7 +97,7 @@ pub(crate) struct LocalizeArgs {
     pub add_decoys: bool,
     #[arg(long = "add-neutral-losses", default_value_t = false)]
     pub add_neutral_losses: bool,
-    /// Skip peptides with more isoforms than this (0 = no limit).
+    /// Skip peptides with more isoforms than this (0 = the 1,000,000 safety cap).
     #[arg(long = "max-num-perm", default_value_t = 0)]
     pub max_num_perm: usize,
     /// Site scoring written to the output.
@@ -114,18 +116,20 @@ pub(crate) struct LocalizeArgs {
     pub modeling_score_threshold: Option<f64>,
 }
 
+/// The fragmentation of `activation`. ETD and EThcD are refused: localize scores b/y ions only.
+fn fragment_method(activation: ActivationArg) -> Result<FragmentMethod, String> {
+    match activation {
+        ActivationArg::Hcd => Ok(FragmentMethod::Hcd),
+        ActivationArg::Cid => Ok(FragmentMethod::Cid),
+        ActivationArg::Etd | ActivationArg::Ethcd => Err(format!(
+            "localize scores b/y fragments of CID or HCD spectra; --activation {} is not supported",
+            activation.as_str()
+        )),
+    }
+}
+
 fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error::Error>> {
-    let fragment_method = match args.activation {
-        ActivationArg::Hcd => FragmentMethod::Hcd,
-        ActivationArg::Cid => FragmentMethod::Cid,
-        ActivationArg::Etd | ActivationArg::Ethcd => {
-            return Err(format!(
-                "--score lucxor models b/y fragments of CID or HCD spectra; --activation {} is not supported",
-                args.activation.as_str()
-            )
-            .into());
-        }
-    };
+    let fragment_method = fragment_method(args.activation)?;
     if args.min_psms_model < 2 {
         return Err(format!(
             "--min-psms-model must be >= 2 (got {})",
@@ -283,6 +287,13 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
         stats.best_decoy,
         stats.relocated,
     );
+    if stats.too_many_isoforms > 0 {
+        log::warn!(
+            target: "summary",
+            "{} localization(s) skipped: more isoforms than --max-num-perm (or the 1,000,000 cap when it is 0); they carry no candidates",
+            stats.too_many_isoforms
+        );
+    }
     if stats.missing_spectrum > 0 || stats.parse_errors > 0 {
         log::warn!(
             target: "summary",
@@ -293,11 +304,122 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
     }
 }
 
+/// Rows of `table` whose `run_file_name` is the run of `mzml` ([`run_stem`]). Errors when none
+/// is; logs how many rows of other runs are passed through.
+fn rows_of_run(table: &QpxPsmTable, mzml: &Path, id_file: &Path) -> Result<Vec<usize>, String> {
+    let run = run_stem(&mzml.to_string_lossy());
+    let rows: Vec<usize> = table
+        .psms
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| run_stem(&p.reference_file_name) == run)
+        .map(|(i, _)| i)
+        .collect();
+    if rows.is_empty() {
+        return Err(format!(
+            "{}: no PSM row has run_file_name '{run}' (the run of {}); give the mzML of a run in the table",
+            id_file.display(),
+            mzml.display()
+        ));
+    }
+    let others = table.psms.len() - rows.len();
+    if others > 0 {
+        log::info!(
+            target: "input",
+            "{others} PSM row(s) of other runs passed through unchanged; {} row(s) of run '{run}' localized",
+            rows.len()
+        );
+    }
+    Ok(rows)
+}
+
+/// Upper-case keys of the candidates `rule` replaces: accession, name and decoy name.
+fn rule_keys(rule: &PtmRule) -> [String; 3] {
+    [
+        rule.accession.to_ascii_uppercase(),
+        rule.name.to_ascii_uppercase(),
+        rule.decoy_name().to_ascii_uppercase(),
+    ]
+}
+
+/// Candidates per row: on a row where some classes were localized, the existing candidates of
+/// those classes are replaced by the new ones; every other row and candidate is kept.
+fn merged_rows(
+    old: &[Vec<ModificationCandidate>],
+    locs: &[PsmLocalization],
+    rules: &[&'static PtmRule],
+) -> Vec<Vec<ModificationCandidate>> {
+    old.iter()
+        .zip(locs.iter())
+        .map(|(old, loc)| {
+            if loc.results.is_empty() {
+                return old.clone();
+            }
+            let replaced: HashSet<String> = rules
+                .iter()
+                .filter(|r| loc.results.iter().any(|(u, _)| *u == r.unimod))
+                .flat_map(|r| rule_keys(r))
+                .collect();
+            merge_candidates(old, &loc.candidates, &replaced)
+        })
+        .collect()
+}
+
+fn run_localize_qpx(
+    args: &LocalizeArgs,
+    rules: &[&'static PtmRule],
+    config: &LocalizeConfig,
+    lucxor: Option<&LucXorConfig>,
+    store: &SpectrumStore,
+    t0: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let table = read_qpx_psms(&args.id_file)?;
+    log::info!(target: "input", "loaded {} PSMs from {}", table.psms.len(), args.id_file.display());
+    let selected = rows_of_run(&table, &args.in_file, &args.id_file)?;
+    let psms: Cow<[PsmRecord]> = if selected.len() == table.psms.len() {
+        Cow::Borrowed(&table.psms)
+    } else {
+        Cow::Owned(selected.iter().map(|&i| table.psms[i].clone()).collect())
+    };
+    let t_run = Instant::now();
+    let (mut sub_locs, stats) = run_localize_batch(
+        &psms,
+        |p| store.find_spectrum(&p.spectrum_reference, p.scan),
+        rules,
+        config,
+    );
+    let lucxor_locs = run_lucxor(
+        &psms,
+        |p| store.find_spectrum(&p.spectrum_reference, p.scan),
+        rules,
+        args,
+        lucxor,
+    )?;
+    for (loc, lx) in sub_locs.iter_mut().zip(lucxor_locs.iter()) {
+        add_lucxor_scores(&mut loc.candidates, lx, rules);
+    }
+    let score_secs = t_run.elapsed().as_secs_f64();
+    let mut locs = vec![PsmLocalization::default(); table.psms.len()];
+    for (&i, loc) in selected.iter().zip(sub_locs) {
+        locs[i] = loc;
+    }
+    let rows = merged_rows(&table.candidates, &locs, rules);
+    let out = write_qpx_with_candidates(&table, &rows, &args.out_file)?;
+    log_summary(
+        &stats,
+        score_secs,
+        t0.elapsed().as_secs_f64(),
+        &out.display().to_string(),
+    );
+    Ok(())
+}
+
 pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error::Error>> {
     let tol = args.fragment_mass_tolerance;
     if !tol.is_finite() || tol <= 0.0 {
         return Err(format!("--fragment-mass-tolerance must be finite and > 0 (got {tol})").into());
     }
+    fragment_method(args.activation)?;
     let rules = resolve_rules(&args)?;
     let qpx_in = is_qpx_psm_path(&args.id_file);
     if qpx_in && !is_qpx_psm_path(&args.out_file) {
@@ -328,55 +450,7 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
     log::info!(target: "input", "loaded {} spectra", store.len());
 
     if qpx_in {
-        let table = read_qpx_psms(&args.id_file)?;
-        log::info!(target: "input", "loaded {} PSMs from {}", table.psms.len(), args.id_file.display());
-        let t_run = Instant::now();
-        let (mut locs, stats) = run_localize_batch(
-            &table.psms,
-            |p| store.find_spectrum(&p.spectrum_reference, p.scan),
-            &rules,
-            &config,
-        );
-        let lucxor_locs = run_lucxor(
-            &table.psms,
-            |p| store.find_spectrum(&p.spectrum_reference, p.scan),
-            &rules,
-            &args,
-            lucxor.as_ref(),
-        )?;
-        for (loc, lx) in locs.iter_mut().zip(lucxor_locs.iter()) {
-            add_lucxor_scores(&mut loc.candidates, lx, &rules);
-        }
-        let score_secs = t_run.elapsed().as_secs_f64();
-        let replaced: HashSet<String> = rules
-            .iter()
-            .flat_map(|r| {
-                [
-                    r.accession.to_ascii_uppercase(),
-                    r.decoy_name().to_ascii_uppercase(),
-                ]
-            })
-            .collect();
-        let rows: Vec<Vec<ModificationCandidate>> = table
-            .candidates
-            .iter()
-            .zip(locs.iter())
-            .map(|(old, loc)| {
-                if loc.results.is_empty() {
-                    old.clone()
-                } else {
-                    merge_candidates(old, &loc.candidates, &replaced)
-                }
-            })
-            .collect();
-        let out = write_qpx_with_candidates(&table, &rows, &args.out_file)?;
-        log_summary(
-            &stats,
-            score_secs,
-            t0.elapsed().as_secs_f64(),
-            &out.display().to_string(),
-        );
-        return Ok(());
+        return run_localize_qpx(&args, &rules, &config, lucxor.as_ref(), &store, t0);
     }
 
     let mut dataset = read_identifications(&args.id_file)?;
@@ -418,4 +492,66 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
         &out.display().to_string(),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onsite_core::localize::SiteResult;
+
+    fn cand(pos: i32, name: &str, accession: Option<&str>, group: i32) -> ModificationCandidate {
+        ModificationCandidate {
+            position: pos,
+            amino_acid: Some("K".to_string()),
+            name: name.to_string(),
+            accession: accession.map(str::to_string),
+            mass_delta: None,
+            probability: Some(0.5),
+            assigned: false,
+            alternative_group: Some(group),
+            scores: Vec::new(),
+        }
+    }
+
+    fn result() -> SiteResult {
+        SiteResult {
+            sites: vec![1, 4],
+            decoy: vec![false, false],
+            probabilities: vec![0.9, 0.1],
+            deltas: vec![None, None],
+            best_sites: vec![1],
+            num_mods: 1,
+            ambiguous: true,
+            diagnostic_ions: 0,
+        }
+    }
+
+    #[test]
+    fn only_the_classes_scored_on_a_row_replace_its_candidates() {
+        let table = PtmTable::embedded().unwrap();
+        let rules = [table.get(1).unwrap(), table.get(121).unwrap()];
+        let gg = cand(3, "GG", Some("UNIMOD:121"), 1);
+        let old = vec![
+            vec![gg.clone(), cand(2, "Acetyl", None, 2)],
+            vec![gg.clone()],
+        ];
+        let new = vec![
+            cand(2, "Acetyl", Some("UNIMOD:1"), 1),
+            cand(5, "Acetyl", Some("UNIMOD:1"), 1),
+        ];
+        let locs = vec![
+            PsmLocalization {
+                candidates: new.clone(),
+                results: vec![(1, result())],
+            },
+            PsmLocalization::default(),
+        ];
+        let rows = merged_rows(&old, &locs, &rules);
+        assert_eq!(rows[0].len(), 3, "{:?}", rows[0]);
+        assert_eq!(rows[0][0], gg);
+        assert_eq!(rows[0][1].accession.as_deref(), Some("UNIMOD:1"));
+        assert_eq!(rows[0][1].alternative_group, Some(2));
+        assert_eq!(rows[0][2].position, 5);
+        assert_eq!(rows[1], old[1]);
+    }
 }

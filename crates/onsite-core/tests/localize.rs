@@ -253,3 +253,50 @@ fn batch_keeps_input_order_and_counts_missing_spectra() {
     assert_eq!(stats.ambiguous, 1);
     assert_eq!(stats.relocated, 1);
 }
+
+#[test]
+fn unlimited_isoforms_are_capped_and_counted() {
+    let mut pf = String::new();
+    for i in 0..32 {
+        pf.push('K');
+        if i % 4 == 0 {
+            pf.push_str("[UNIMOD:1]");
+        }
+    }
+    pf.push('R');
+    let spec = ladder_spectrum(&pf, 3, &[]);
+    let psm = PsmRecord {
+        row_index: 0,
+        sequence: String::new(),
+        peptidoform: pf.clone(),
+        modifications: Vec::new(),
+        precursor_charge: 3,
+        posterior_error_probability: 0.0,
+        is_decoy: false,
+        calculated_mz: 0.0,
+        observed_mz: 0.0,
+        reference_file_name: String::new(),
+        scan: 1,
+        rt: 0.0,
+        spectrum_reference: String::new(),
+        score: 0.0,
+        score_type: String::new(),
+        higher_score_better: true,
+        hit_index: 0,
+        search_rank: None,
+        peptide_identification_index: 0,
+        psm_metavalues: Vec::new(),
+        spectrum_metavalues: Vec::new(),
+        run_identifier: String::new(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+    let config = LocalizeConfig {
+        max_permutations: 0,
+        ..Default::default()
+    };
+    let (out, stats) = run_localize_batch(&[psm], |_| Some(&spec), &[rule(1)], &config);
+    assert!(out[0].candidates.is_empty());
+    assert_eq!(stats.unscored, 1);
+    assert_eq!(stats.too_many_isoforms, 1);
+}

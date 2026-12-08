@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int32Array, ListArray, StringArray, StructArray,
+    Array, ArrayRef, BooleanArray, Float64Array, Int32Array, LargeListArray, ListArray,
+    StringArray, StructArray,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::compute::cast;
@@ -46,12 +47,27 @@ pub enum QpxError {
     MissingColumn { path: String, column: String },
     #[error("unsupported type for column '{0}': {1}")]
     UnsupportedSchema(String, String),
+    #[error("column '{0}' ({1}) is not a QPX candidate field; onsite cannot fill it")]
+    UnknownField(String, String),
+    #[error(
+        "column '{0}' is non-nullable in the source schema, but a candidate has no value for it"
+    )]
+    MissingValue(String),
+    #[error("{path}: column '{column}' row {row}: '{value}' is not a scan number")]
+    InvalidScan {
+        path: String,
+        column: String,
+        row: usize,
+        value: String,
+    },
     #[error("{0} candidate rows given for {1} PSM rows")]
     RowCount(usize, usize),
 }
 
 /// A QPX PSM table held in memory: source batches, the PSMs onsite scores, and any existing
-/// `modification_candidates` per row.
+/// `modification_candidates` per row. `candidates_null` is true for rows whose source list is
+/// null (or when the column is absent), so that an empty list and a null are written back as
+/// they were read.
 #[derive(Debug, Clone)]
 pub struct QpxPsmTable {
     pub source_path: PathBuf,
@@ -59,6 +75,26 @@ pub struct QpxPsmTable {
     pub batches: Vec<RecordBatch>,
     pub psms: Vec<PsmRecord>,
     pub candidates: Vec<Vec<ModificationCandidate>>,
+    pub candidates_null: Vec<bool>,
+}
+
+/// Extensions of spectrum files stripped by [`run_stem`] (compared in lower case).
+const RUN_EXTENSIONS: [&str; 8] = ["mzml", "mzxml", "mzdata", "mgf", "ms2", "raw", "wiff", "d"];
+
+/// Run name used to match a QPX `run_file_name` with a spectrum file: the last path component
+/// (separated by a slash or a backslash), without a trailing `.gz` and one spectrum-file
+/// extension ([`RUN_EXTENSIONS`]), in lower case.
+pub fn run_stem(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    let base = base.strip_suffix(".gz").unwrap_or(&base);
+    match base.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && RUN_EXTENSIONS.contains(&ext) => stem.to_string(),
+        _ => base.to_string(),
+    }
 }
 
 /// True for a path named like a QPX PSM table (`<name>.psm.parquet`).
@@ -76,44 +112,96 @@ fn io_err(path: &Path, source: std::io::Error) -> QpxError {
     }
 }
 
-fn first_scan(col: Option<&ArrayRef>, row: usize) -> i32 {
-    let Some(arr) = col else {
-        return -1;
-    };
-    if arr.is_null(row) {
-        return -1;
-    }
-    if let Some(list) = arr.as_any().downcast_ref::<ListArray>() {
-        let values = list.value(row);
-        if values.is_empty() {
-            return -1;
-        }
-        return i32_at_any(Some(&values), 0, -1);
-    }
-    i32_at_any(col, row, -1)
+fn is_scan_scalar(dt: &DataType) -> bool {
+    dt.is_integer()
+        || matches!(
+            dt,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        )
 }
 
-fn read_psm_row(batch: &RecordBatch, row: usize, row_index: usize) -> PsmRecord {
+/// Scan column types the reader accepts: integers, strings, or lists of either.
+fn check_scan_type(dt: &DataType) -> Result<(), QpxError> {
+    let ok = match dt {
+        DataType::List(item) | DataType::LargeList(item) => is_scan_scalar(item.data_type()),
+        other => is_scan_scalar(other),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(QpxError::UnsupportedSchema(
+            "scan".to_string(),
+            dt.to_string(),
+        ))
+    }
+}
+
+/// Scan number of a string value: the whole string, or the `scan=` token of a native id.
+fn parse_scan_text(text: &str) -> Option<i32> {
+    let t = text.trim();
+    t.parse().ok().or_else(|| {
+        t.split_whitespace()
+            .find_map(|tok| tok.strip_prefix("scan="))
+            .and_then(|v| v.parse().ok())
+    })
+}
+
+/// Scan number of element `i` of `arr`; `-1` when null, an error when a string is not a number.
+fn scan_value(arr: &ArrayRef, i: usize) -> Result<i32, String> {
+    if arr.is_null(i) {
+        return Ok(-1);
+    }
+    if arr.data_type().is_integer() {
+        return Ok(i32_at_any(Some(arr), i, -1));
+    }
+    let text = str_at_any(Some(arr), i);
+    parse_scan_text(&text).ok_or(text)
+}
+
+fn first_scan(col: Option<&ArrayRef>, row: usize) -> Result<i32, String> {
+    let Some(arr) = col else {
+        return Ok(-1);
+    };
+    if arr.is_null(row) {
+        return Ok(-1);
+    }
+    let values = if let Some(list) = arr.as_any().downcast_ref::<ListArray>() {
+        list.value(row)
+    } else if let Some(list) = arr.as_any().downcast_ref::<LargeListArray>() {
+        list.value(row)
+    } else {
+        return scan_value(arr, row);
+    };
+    if values.is_empty() {
+        return Ok(-1);
+    }
+    scan_value(&values, 0)
+}
+
+/// One PSM of a QPX row. The PEP is also the PSM score (NaN when null), so that a row
+/// without a PEP never passes a modelling threshold.
+fn read_psm_row(batch: &RecordBatch, row: usize, row_index: usize, scan: i32) -> PsmRecord {
     let c = |name: &str| batch.column_by_name(name);
     let sequence = str_at_any(c("sequence"), row);
     let pf = str_at_any(c("peptidoform"), row);
+    let pep = f64_at_any(c("posterior_error_probability"), row, f64::NAN);
     PsmRecord {
         row_index,
         peptidoform: if pf.is_empty() { sequence.clone() } else { pf },
         sequence,
         modifications: Vec::new(),
         precursor_charge: i32_at_any(c("charge"), row, 0),
-        posterior_error_probability: f64_at_any(c("posterior_error_probability"), row, f64::NAN),
+        posterior_error_probability: pep,
         is_decoy: bool_at_any(c("is_decoy"), row, false),
         calculated_mz: f64_at_any(c("calculated_mz"), row, f64::NAN),
         observed_mz: f64_at_any(c("observed_mz"), row, f64::NAN),
         reference_file_name: str_at_any(c("run_file_name"), row),
-        scan: first_scan(c("scan"), row),
+        scan,
         rt: f64_at_any(c("rt"), row, f64::NAN),
         spectrum_reference: String::new(),
-        score: 0.0,
-        score_type: String::new(),
-        higher_score_better: true,
+        score: pep,
+        score_type: "Posterior Error Probability".to_string(),
+        higher_score_better: false,
         hit_index: 0,
         search_rank: None,
         peptide_identification_index: row_index as i32,
@@ -204,15 +292,28 @@ pub fn read_qpx_psms<P: AsRef<Path>>(path: P) -> Result<QpxPsmTable, QpxError> {
             });
         }
     }
+    if let Ok(field) = schema.field_with_name("scan") {
+        check_scan_type(field.data_type())?;
+    }
     let batches: Vec<RecordBatch> = builder.build()?.collect::<Result<Vec<_>, _>>()?;
     let n_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut psms = Vec::with_capacity(n_rows);
     let mut candidates = Vec::with_capacity(n_rows);
+    let mut candidates_null = Vec::with_capacity(n_rows);
     for batch in &batches {
         let cand_col = batch.column_by_name(CANDIDATES_COLUMN);
         for row in 0..batch.num_rows() {
-            psms.push(read_psm_row(batch, row, psms.len()));
+            let scan = first_scan(batch.column_by_name("scan"), row).map_err(|value| {
+                QpxError::InvalidScan {
+                    path: path.display().to_string(),
+                    column: "scan".to_string(),
+                    row: psms.len(),
+                    value,
+                }
+            })?;
+            psms.push(read_psm_row(batch, row, psms.len(), scan));
             candidates.push(read_candidates_row(cand_col, row));
+            candidates_null.push(cand_col.is_none_or(|c| c.is_null(row)));
         }
     }
     Ok(QpxPsmTable {
@@ -221,6 +322,7 @@ pub fn read_qpx_psms<P: AsRef<Path>>(path: P) -> Result<QpxPsmTable, QpxError> {
         batches,
         psms,
         candidates,
+        candidates_null,
     })
 }
 
@@ -293,12 +395,13 @@ fn build_scores(field: &Field, flat: &[&ModificationCandidate]) -> Result<ArrayR
                 all.iter().map(|s| s.higher_better).collect::<Vec<_>>(),
             )),
             other => {
-                return Err(QpxError::UnsupportedSchema(
-                    format!("scores.{other}"),
+                return Err(QpxError::UnknownField(
+                    format!("{CANDIDATES_COLUMN}.scores.{other}"),
                     f.data_type().to_string(),
                 ))
             }
         };
+        check_filled(&arr, f, &format!("{CANDIDATES_COLUMN}.scores"))?;
         cols.push(conform(arr, f)?);
     }
     let values = StructArray::try_new(sfields, cols, None)?;
@@ -311,11 +414,24 @@ fn build_scores(field: &Field, flat: &[&ModificationCandidate]) -> Result<ArrayR
     Ok(Arc::new(list))
 }
 
-/// Arrow array for `rows` in the type of `field`; a row without candidates is null.
+/// Error when `field` is non-nullable and `arr` holds a null.
+fn check_filled(arr: &ArrayRef, field: &Field, parent: &str) -> Result<(), QpxError> {
+    if !field.is_nullable() && arr.null_count() > 0 {
+        return Err(QpxError::MissingValue(format!("{parent}.{}", field.name())));
+    }
+    Ok(())
+}
+
+/// Arrow array for `rows` in the type of `field`. A row without candidates is null when its
+/// entry in `null_rows` is true and `field` is nullable, and an empty list otherwise.
 pub fn build_candidates_array(
     field: &Field,
     rows: &[Vec<ModificationCandidate>],
+    null_rows: &[bool],
 ) -> Result<ArrayRef, QpxError> {
+    if null_rows.len() != rows.len() {
+        return Err(QpxError::RowCount(null_rows.len(), rows.len()));
+    }
     let (item, cfields) = list_item(field.data_type(), CANDIDATES_COLUMN)?;
     let flat: Vec<&ModificationCandidate> = rows.iter().flat_map(|r| r.iter()).collect();
     let mut cols: Vec<ArrayRef> = Vec::with_capacity(cfields.len());
@@ -351,28 +467,38 @@ pub fn build_candidates_array(
             )),
             "scores" => build_scores(f, &flat)?,
             other => {
-                return Err(QpxError::UnsupportedSchema(
+                return Err(QpxError::UnknownField(
                     format!("{CANDIDATES_COLUMN}.{other}"),
                     f.data_type().to_string(),
                 ))
             }
         };
+        check_filled(&arr, f, CANDIDATES_COLUMN)?;
         cols.push(conform(arr, f)?);
     }
     let values = StructArray::try_new(cfields, cols, None)?;
-    let nulls = NullBuffer::from(rows.iter().map(|r| !r.is_empty()).collect::<Vec<bool>>());
+    let nulls = field.is_nullable().then(|| {
+        NullBuffer::from(
+            rows.iter()
+                .zip(null_rows)
+                .map(|(r, &null)| !(null && r.is_empty()))
+                .collect::<Vec<bool>>(),
+        )
+    });
     let list = ListArray::try_new(
         item,
         offsets(rows.iter().map(|r| r.len())),
         Arc::new(values),
-        Some(nulls),
+        nulls,
     )?;
     Ok(Arc::new(list))
 }
 
-/// Replace the candidates of the modifications in `localized` (Unimod accessions and their
-/// decoy names) by `new`, keep all other existing candidates, and renumber the new groups after
-/// the highest existing group of the row.
+/// Replace the candidates of the modifications in `localized` by `new`, keep all other existing
+/// candidates, and renumber the new groups after the highest existing group of the row.
+/// `localized` holds upper-case keys: Unimod accessions, and the names and decoy names of the
+/// modifications. An existing candidate is replaced when its accession is a key, or when it has
+/// no accession and its name is a key.
 pub fn merge_candidates(
     existing: &[ModificationCandidate],
     new: &[ModificationCandidate],
@@ -381,10 +507,8 @@ pub fn merge_candidates(
     let mut out: Vec<ModificationCandidate> = existing
         .iter()
         .filter(|c| {
-            !c.accession
-                .as_ref()
-                .is_some_and(|a| localized.contains(&a.to_ascii_uppercase()))
-                && !localized.contains(&c.name.to_ascii_uppercase())
+            let key = c.accession.as_deref().unwrap_or(&c.name);
+            !localized.contains(&key.to_ascii_uppercase())
         })
         .cloned()
         .collect();
@@ -407,7 +531,7 @@ pub fn write_qpx_with_candidates<P: AsRef<Path>>(
     out: P,
 ) -> Result<PathBuf, QpxError> {
     let out = out.as_ref();
-    if rows.len() != table.psms.len() {
+    if rows.len() != table.psms.len() || table.candidates_null.len() != table.psms.len() {
         return Err(QpxError::RowCount(rows.len(), table.psms.len()));
     }
     let (field, idx) = match table.schema.index_of(CANDIDATES_COLUMN) {
@@ -440,7 +564,11 @@ pub fn write_qpx_with_candidates<P: AsRef<Path>>(
         let mut start = 0usize;
         for batch in &table.batches {
             let n = batch.num_rows();
-            let arr = build_candidates_array(&field, &rows[start..start + n])?;
+            let arr = build_candidates_array(
+                &field,
+                &rows[start..start + n],
+                &table.candidates_null[start..start + n],
+            )?;
             let mut cols: Vec<ArrayRef> = batch.columns().to_vec();
             match idx {
                 Some(i) => cols[i] = arr,
@@ -456,7 +584,10 @@ pub fn write_qpx_with_candidates<P: AsRef<Path>>(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    fs::rename(&tmp, out).map_err(|e| io_err(out, e))?;
+    if let Err(e) = fs::rename(&tmp, out) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_err(out, e));
+    }
     Ok(out.to_path_buf())
 }
 
@@ -501,9 +632,19 @@ mod tests {
     fn empty_candidate_rows_are_null() {
         let field = default_candidates_field();
         let rows = vec![vec![cand(2, 1.0, true, Some(1))], Vec::new()];
-        let arr = build_candidates_array(&field, &rows).unwrap();
+        let arr = build_candidates_array(&field, &rows, &[true, true]).unwrap();
         assert_eq!(arr.len(), 2);
         assert!(!arr.is_null(0));
         assert!(arr.is_null(1));
+    }
+
+    #[test]
+    fn run_stems_ignore_case_folders_and_extensions() {
+        assert_eq!(run_stem("/data/Run_A.mzML"), "run_a");
+        assert_eq!(run_stem("run_a"), "run_a");
+        assert_eq!(run_stem("C:\\raw\\RUN_A.raw"), "run_a");
+        assert_eq!(run_stem("run_a.mzML.gz"), "run_a");
+        assert_eq!(run_stem("run.a.mzML"), "run.a");
+        assert_ne!(run_stem("run_b.mzML"), run_stem("run_a"));
     }
 }

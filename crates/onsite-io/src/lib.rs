@@ -19,6 +19,6 @@ pub use idxml::{read_idxml, write_idxml, IdXmlError};
 pub use mzid::{read_mzid, write_mzid, MzidError};
 pub use mzml::{extract_scan_number, SpectrumStore};
 pub use qpx::{
-    is_qpx_psm_path, merge_candidates, read_qpx_psms, write_qpx_with_candidates, QpxError,
-    QpxPsmTable,
+    is_qpx_psm_path, merge_candidates, read_qpx_psms, run_stem, write_qpx_with_candidates,
+    QpxError, QpxPsmTable,
 };

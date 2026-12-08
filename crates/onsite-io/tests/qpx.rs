@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{
-    new_null_array, Array, ArrayRef, Float32Array, Int16Array, Int32Array, ListArray, StringArray,
+    new_empty_array, new_null_array, Array, ArrayRef, Float32Array, Float64Array, Int16Array,
+    Int32Array, LargeListArray, ListArray, StringArray,
 };
-use arrow::buffer::OffsetBuffer;
+use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use onsite_core::psm::{AdditionalScore, ModificationCandidate};
@@ -212,4 +213,294 @@ fn a_table_missing_required_columns_is_rejected() {
     w.close().unwrap();
     let err = read_qpx_psms(&src).unwrap_err().to_string();
     assert!(err.contains("charge"), "{err}");
+}
+
+fn write_batch(path: &PathBuf, schema: Arc<Schema>, cols: Vec<ArrayRef>) {
+    let batch = RecordBatch::try_new(schema.clone(), cols).unwrap();
+    let mut w = ArrowWriter::try_new(File::create(path).unwrap(), schema, None).unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+}
+
+/// A two-row table (`AK[UNIMOD:1]K`, scans 7 and 8) whose `scan` column is `scan`.
+fn write_with_scan(path: &PathBuf, scan_field: Field, scan: ArrayRef) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("peptidoform", DataType::Utf8, false),
+        Field::new("charge", DataType::Int16, false),
+        Field::new("run_file_name", DataType::Utf8, false),
+        scan_field,
+    ]));
+    write_batch(
+        path,
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["AK[UNIMOD:1]K", "AK[UNIMOD:1]K"])),
+            Arc::new(Int16Array::from(vec![2, 2])),
+            Arc::new(StringArray::from(vec!["r", "r"])),
+            scan,
+        ],
+    );
+}
+
+#[test]
+fn string_and_large_list_scans_are_parsed() {
+    let dir = temp_dir("scan_types");
+    let src = dir.join("s.psm.parquet");
+    write_with_scan(
+        &src,
+        Field::new("scan", DataType::Utf8, false),
+        Arc::new(StringArray::from(vec![
+            "7",
+            "controllerType=0 controllerNumber=1 scan=8",
+        ])),
+    );
+    let table = read_qpx_psms(&src).unwrap();
+    assert_eq!(table.psms[0].scan, 7);
+    assert_eq!(table.psms[1].scan, 8);
+
+    let item = Arc::new(Field::new("element", DataType::Int32, true));
+    let large = LargeListArray::try_new(
+        item.clone(),
+        OffsetBuffer::from_lengths([1usize, 1]),
+        Arc::new(Int32Array::from(vec![7, 8])),
+        None,
+    )
+    .unwrap();
+    write_with_scan(
+        &src,
+        Field::new("scan", DataType::LargeList(item), false),
+        Arc::new(large),
+    );
+    let table = read_qpx_psms(&src).unwrap();
+    assert_eq!(table.psms[0].scan, 7);
+    assert_eq!(table.psms[1].scan, 8);
+}
+
+#[test]
+fn unreadable_scans_are_rejected() {
+    let dir = temp_dir("scan_bad");
+    let src = dir.join("b.psm.parquet");
+    write_with_scan(
+        &src,
+        Field::new("scan", DataType::Utf8, false),
+        Arc::new(StringArray::from(vec!["7", "first"])),
+    );
+    let err = read_qpx_psms(&src).unwrap_err().to_string();
+    assert!(err.contains("scan") && err.contains("first"), "{err}");
+
+    write_with_scan(
+        &src,
+        Field::new("scan", DataType::Float64, false),
+        Arc::new(Float64Array::from(vec![7.0, 8.0])),
+    );
+    let err = read_qpx_psms(&src).unwrap_err().to_string();
+    assert!(err.contains("scan"), "{err}");
+}
+
+#[test]
+fn a_null_pep_gives_a_nan_score() {
+    let dir = temp_dir("null_pep");
+    let src = dir.join("p.psm.parquet");
+    let item = Arc::new(Field::new("element", DataType::Int32, true));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("peptidoform", DataType::Utf8, false),
+        Field::new("charge", DataType::Int16, false),
+        Field::new("run_file_name", DataType::Utf8, false),
+        Field::new("scan", DataType::List(item.clone()), false),
+        Field::new("posterior_error_probability", DataType::Float64, true),
+    ]));
+    let scans = ListArray::try_new(
+        item,
+        OffsetBuffer::from_lengths([1usize, 1]),
+        Arc::new(Int32Array::from(vec![7, 8])),
+        None,
+    )
+    .unwrap();
+    write_batch(
+        &src,
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["AK[UNIMOD:1]K", "AK[UNIMOD:1]K"])),
+            Arc::new(Int16Array::from(vec![2, 2])),
+            Arc::new(StringArray::from(vec!["r", "r"])),
+            Arc::new(scans),
+            Arc::new(Float64Array::from(vec![Some(0.01), None])),
+        ],
+    );
+    let table = read_qpx_psms(&src).unwrap();
+    assert_eq!(table.psms[0].posterior_error_probability, 0.01);
+    assert_eq!(table.psms[0].score, 0.01);
+    assert!(table.psms[1].posterior_error_probability.is_nan());
+    assert!(table.psms[1].score.is_nan());
+}
+
+/// A two-row table whose `modification_candidates` column is `field` holding `values`.
+fn write_with_candidates(path: &PathBuf, field: Field, values: ArrayRef) {
+    let item = Arc::new(Field::new("element", DataType::Int32, true));
+    let scans = ListArray::try_new(
+        item.clone(),
+        OffsetBuffer::from_lengths([1usize, 1]),
+        Arc::new(Int32Array::from(vec![7, 8])),
+        None,
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("peptidoform", DataType::Utf8, false),
+        Field::new("charge", DataType::Int16, false),
+        Field::new("run_file_name", DataType::Utf8, false),
+        Field::new("scan", DataType::List(item), false),
+        field,
+    ]));
+    write_batch(
+        path,
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["AK[UNIMOD:1]K", "PEPTIDEK"])),
+            Arc::new(Int16Array::from(vec![2, 2])),
+            Arc::new(StringArray::from(vec!["r", "r"])),
+            Arc::new(scans),
+            values,
+        ],
+    );
+}
+
+/// Two empty candidate lists in the type of `field`, the second null when `second_null`.
+fn empty_lists(field: &Field, second_null: bool) -> ArrayRef {
+    let DataType::List(item) = field.data_type() else {
+        panic!("list field");
+    };
+    let nulls = second_null.then(|| NullBuffer::from(vec![true, false]));
+    Arc::new(
+        ListArray::try_new(
+            item.clone(),
+            OffsetBuffer::from_lengths([0usize, 0]),
+            new_empty_array(item.data_type()),
+            nulls,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn empty_candidate_lists_stay_empty_and_nulls_stay_null() {
+    let dir = temp_dir("empty_lists");
+    let src = dir.join("e.psm.parquet");
+    let out = dir.join("f.psm.parquet");
+    let field = default_candidates_field();
+    write_with_candidates(&src, field.clone(), empty_lists(&field, true));
+    let table = read_qpx_psms(&src).unwrap();
+    write_qpx_with_candidates(&table, &[Vec::new(), Vec::new()], &out).unwrap();
+    let batch = ParquetRecordBatchReaderBuilder::try_new(File::open(&out).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let col = batch.column_by_name("modification_candidates").unwrap();
+    assert!(
+        !col.is_null(0),
+        "an empty source list must stay an empty list"
+    );
+    assert!(col.is_null(1), "a null source row must stay null");
+}
+
+#[test]
+fn a_non_nullable_candidates_column_is_written_without_nulls() {
+    let dir = temp_dir("non_nullable");
+    let src = dir.join("g.psm.parquet");
+    let out = dir.join("h.psm.parquet");
+    let field = default_candidates_field().with_nullable(false);
+    write_with_candidates(&src, field.clone(), empty_lists(&field, false));
+    let table = read_qpx_psms(&src).unwrap();
+    let rows = vec![vec![acetyl(2, 0.6, true)], Vec::new()];
+    write_qpx_with_candidates(&table, &rows, &out).unwrap();
+    let back = read_qpx_psms(&out).unwrap();
+    assert_eq!(back.candidates, rows);
+}
+
+#[test]
+fn a_non_nullable_subfield_without_a_value_is_named() {
+    let dir = temp_dir("non_nullable_sub");
+    let src = dir.join("i.psm.parquet");
+    let out = dir.join("j.psm.parquet");
+    let DataType::List(item) = default_candidates_field().data_type().clone() else {
+        panic!("list field");
+    };
+    let DataType::Struct(fields) = item.data_type().clone() else {
+        panic!("struct item");
+    };
+    let fields: Vec<Field> = fields
+        .iter()
+        .map(|f| {
+            let f = f.as_ref().clone();
+            if f.name() == "accession" {
+                f.with_nullable(false)
+            } else {
+                f
+            }
+        })
+        .collect();
+    let item = Field::new("element", DataType::Struct(fields.into()), true);
+    let field = Field::new(
+        "modification_candidates",
+        DataType::List(Arc::new(item)),
+        true,
+    );
+    write_with_candidates(&src, field.clone(), empty_lists(&field, true));
+    let table = read_qpx_psms(&src).unwrap();
+    let mut decoy = acetyl(1, 0.1, false);
+    decoy.accession = None;
+    let err = write_qpx_with_candidates(&table, &[vec![decoy], Vec::new()], &out)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("modification_candidates.accession"), "{err}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn an_unknown_candidate_subfield_is_named() {
+    let dir = temp_dir("unknown_sub");
+    let src = dir.join("k.psm.parquet");
+    let out = dir.join("l.psm.parquet");
+    let DataType::List(item) = default_candidates_field().data_type().clone() else {
+        panic!("list field");
+    };
+    let DataType::Struct(fields) = item.data_type().clone() else {
+        panic!("struct item");
+    };
+    let mut fields: Vec<Field> = fields.iter().map(|f| f.as_ref().clone()).collect();
+    fields.push(Field::new("note", DataType::Utf8, true));
+    let item = Field::new("element", DataType::Struct(fields.into()), true);
+    let field = Field::new(
+        "modification_candidates",
+        DataType::List(Arc::new(item)),
+        true,
+    );
+    write_with_candidates(&src, field.clone(), empty_lists(&field, true));
+    let table = read_qpx_psms(&src).unwrap();
+    let err = write_qpx_with_candidates(&table, &[vec![acetyl(2, 0.6, true)], Vec::new()], &out)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("modification_candidates.note"), "{err}");
+    assert!(err.contains("not a QPX candidate field"), "{err}");
+}
+
+#[test]
+fn a_failed_rename_leaves_no_temporary_file() {
+    let dir = temp_dir("rename_fails");
+    let src = dir.join("m.psm.parquet");
+    write_source(&src);
+    let table = read_qpx_psms(&src).unwrap();
+    let out = dir.join("taken.psm.parquet");
+    std::fs::create_dir_all(out.join("inside")).unwrap();
+    let rows = vec![Vec::new(), Vec::new(), Vec::new()];
+    assert!(write_qpx_with_candidates(&table, &rows, &out).is_err());
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".tmp."))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert!(out.join("inside").is_dir());
 }
