@@ -8,9 +8,9 @@ the Python reference package.
 
 | Crate | Path | Responsibility |
 |---|---|---|
-| `onsite-core` | `crates/onsite-core` | Pure algorithms and domain types: PSI ProForma 2.0-native peptidoform IR, direct parser, and formatters (`proforma.rs`, `proforma/`), monoisotopic residue/element/formula/UniMod/PSI-MOD chemistry (`chemistry.rs`), theoretical fragment ion generation (`spectrum.rs`), statistical primitives (`stats.rs`), PSM records (`psm.rs`), AScore (`ascore.rs`), PhosphoRS (`phosphors.rs`), LucXor / LuciPHOr2 CID & HCD models + FLR (`lucxor.rs`, `lucxor/`), decoy-amino-acid global FLR (`decoy_flr.rs`), and 3-in-1 result merging (`merge.rs`). |
-| `onsite-io` | `crates/onsite-io` | Format-agnostic mass-spectrometry and identification I/O: streaming mzML reader with parallel zlib+base64 decoding (`mzml.rs`), schema-adaptive `idParquet` reader/writer (`idparquet.rs`), OpenMS `idXML` 1.5 reader/writer (`idxml.rs`, `idxml/`), PSI `mzIdentML` 1.1/1.2 reader/writer (`mzid.rs`, `mzid/`), and automatic format dispatch (`id_io.rs`). |
-| `onsite-cli` | `crates/onsite-cli` | Single-binary CLI (`onsite`) exposing `ascore`, `phosphors`, `lucxor`, `all`, and `decoy-flr` subcommands (`main.rs`, `commands.rs`), unified structured stderr logging (`logging.rs`), and workspace-wide structure checks (`tests/structure.rs`). |
+| `onsite-core` | `crates/onsite-core` | Pure algorithms and domain types: PSI ProForma 2.0-native peptidoform IR, direct parser, and formatters (`proforma.rs`, `proforma/`), monoisotopic residue/element/formula/UniMod/PSI-MOD chemistry (`chemistry.rs`), theoretical fragment ion generation (`spectrum.rs`), statistical primitives (`stats.rs`), PSM records (`psm.rs`), AScore (`ascore.rs`), PhosphoRS (`phosphors.rs`), LucXor / LuciPHOr2 CID & HCD models + FLR (`lucxor.rs`, `lucxor/`; the localized modification is a `LucXorTarget` in `lucxor/target.rs`: phospho, or any row of the PTM table), decoy-amino-acid global FLR (`decoy_flr.rs`), 3-in-1 result merging (`merge.rs`), the data-driven table of localizable modifications keyed by Unimod accession (`ptm.rs`, `data/ptms.tsv`), and site localization of any table modification with the PhosphoRS isoform model reported as QPX modification candidates (`localize.rs`), optionally with LucXor scores per class (`lucxor/ptmbatch.rs`, `localize --score lucxor`). |
+| `onsite-io` | `crates/onsite-io` | Format-agnostic mass-spectrometry and identification I/O: streaming mzML reader with parallel zlib+base64 decoding (`mzml.rs`), schema-adaptive `idParquet` reader/writer (`idparquet.rs`), OpenMS `idXML` 1.5 reader/writer (`idxml.rs`, `idxml/`), PSI `mzIdentML` 1.1/1.2 reader/writer (`mzid.rs`, `mzid/`), automatic format dispatch (`id_io.rs`), and the QPX PSM table reader and `modification_candidates` writer (`qpx.rs`). |
+| `onsite-cli` | `crates/onsite-cli` | Single-binary CLI (`onsite`) exposing `ascore`, `phosphors`, `lucxor`, `all`, `decoy-flr`, and `localize` subcommands (`main.rs`, `commands.rs`, `localize.rs`), unified structured stderr logging (`logging.rs`), and workspace-wide structure checks (`tests/structure.rs`). |
 | `onsite-py` | `crates/onsite-py` | Optional PyO3 (`abi3-py39`) native Python extension (`onsite_rs`) exposing batch runners (`run_ascore`, `run_phosphors`, `run_lucxor`, `run_all`, `compute_decoy_flr`) and in-memory single-PSM scorers (`score_ascore`, `score_phosphors`, `theoretical_spectrum`) with GIL release. |
 
 ## Data flow
@@ -37,6 +37,20 @@ the Python reference package.
 - **Deterministic outputs:** All floating-point sorts use `f64::total_cmp`, RNG seeds are
   explicit, and parallel rayon stages collect results in input order so outputs do not vary
   with thread count.
+- **PTM table decoys:** the `decoy` column of `data/ptms.tsv` lists one or more decoy
+  residues (`A`, `AG`), each neither a target residue nor a Unimod site of the modification, or
+  `*` for every non-target residue (the LucXor phospho convention). A decoy site carries the
+  mass and neutral losses of the first target residue.
+- **LucXor targets:** the localized modification is a `LucXorTarget` (`lucxor/target.rs`):
+  phospho (the `onsite lucxor` path) or one row of the PTM table (`localize --score lucxor`,
+  `lucxor/ptmbatch.rs`). A rule target takes its decoy residues from the `decoy` column, leaves
+  unambiguous PSMs out of the FLR fit, and makes the global FLR monotone; phospho is unchanged.
+  Rule targets carry no neutral losses in `localize`, which refuses classes labile under the
+  activation (and ETD/EThcD, since only b/y ions are scored).
+- **QPX runs:** `localize` localizes only the QPX rows whose `run_file_name` is the run of the
+  mzML (`qpx::run_stem`: last path component, spectrum-file extension removed, lower case) and
+  writes every other row back unchanged; a null `posterior_error_probability` gives a NaN PSM
+  score, so such rows never train the LucXor model.
 - **Single-pass logging:** Library crates log only through the `log` facade; `onsite-cli`
   installs one locked stderr logger formatted as `[   12.3s] LEVEL stage: message`.
 

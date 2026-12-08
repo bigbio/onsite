@@ -132,7 +132,18 @@ onsite decoy-flr \
     --phosphors phosphors_out.idparquet \
     --lucxor lucxor_out.idparquet \
     --q-value-threshold 0.01 --flr-threshold 0.05 --out-prefix flr_curves
+
+# Any modification of the PTM table (crates/onsite-core/data/ptms.tsv, keyed by Unimod):
+# QPX PSM input -> modification_candidates with site probabilities
+onsite localize -in spectra.mzML -id entry.psm.parquet -out localized.psm.parquet \
+    --ptm UNIMOD:1 --ptm UNIMOD:121 --activation HCD --threads 4
+
+# Same, plus LucXor delta score, local and global FLR per PTM-table class
+onsite localize -in spectra.mzML -id entry.psm.parquet -out localized.psm.parquet \
+    --ptm UNIMOD:1 --activation HCD --score lucxor
 ```
+
+In the PTM table, the `decoy` column names the decoy residues used for decoy-amino-acid FLR: one residue (`A`), several (`AG`), or `*` for every residue that is not a target residue.
 
 Global logging flags: `--quiet` / `-q` (warnings & errors only; `decoy-flr` still writes its summary table to stdout) and `--verbose` / `-v` (debug diagnostics to stderr).
 
@@ -175,6 +186,28 @@ Global logging flags: `--quiet` / `-q` (warnings & errors only; `decoy-flr` stil
 | `--disable-split-by-charge` | `false` | Train a single pooled model across charges |
 | `--add-decoys` | `false` | Include `PhosphoDecoy (A)` as target modification |
 
+#### `onsite localize`
+
+| Option | Default | Description |
+|---|---|---|
+| `-i`, `--in-file` (`-in`) | required | Input `mzML` spectrum file (one run) |
+| `-d`, `--id-file` (`-id`) | required | QPX PSM table (`*.psm.parquet`) or identifications (`.idparquet`, `.idXML`, `.mzid`) |
+| `-o`, `--out-file` (`-out`) | required | Output; a QPX PSM table when the input is one |
+| `--ptm` | required | Modifications to localize, as Unimod accessions of the PTM table (comma-separated or repeated) |
+| `--ptm-table` | embedded table | PTM table replacing the embedded one (same columns) |
+| `--activation` | `HCD` | `HCD` or `CID`; `ETD` and `EThcD` are refused (only b/y ions are scored). Classes the table marks labile under the activation are refused |
+| `--fragment-mass-tolerance` | `0.05` | Fragment mass tolerance |
+| `--fragment-mass-unit` | `Da` | Tolerance unit (`Da` or `ppm`) |
+| `--threads` | `1` | Parallel worker threads (`0` = all logical cores) |
+| `--add-decoys` | `false` | Add each class's decoy residues as candidate sites (see below) |
+| `--add-neutral-losses` | `false` | Score neutral-loss fragment ions |
+| `--max-num-perm` | `0` | Skip peptides with more isoforms than this; `0` applies a cap of 1,000,000. Skipped localizations are counted in the summary |
+| `--score` | `phosphors` | `phosphors` or `lucxor` (see below) |
+
+With a QPX PSM table, only the rows whose `run_file_name` is the run of the mzML (file name without folder and extension, case-insensitive) are localized; rows of other runs are written back unchanged, and a table with no row of that run is refused. Training PSMs for `--score lucxor` are chosen by the `posterior_error_probability` column; rows where it is null never train the model, and a class with no usable PEP is skipped with a warning.
+
+`--add-decoys` adds the decoy residues of each class (the `decoy` column) as candidate sites of the PhosphoRS-style scoring. Their candidates are written with the name `<Name>Decoy` (for example `AcetylDecoy`) and no accession, in the same `alternative_group` as the target sites, so the target probabilities of a PSM then sum to less than 1. It has no effect on the LucXor scores: LucXor always scores the decoy placements of the class's decoy residues.
+
 #### `onsite decoy-flr`
 
 | Option | Default | Description |
@@ -211,6 +244,33 @@ Localization tools assume identifications are already filtered at the PSM level 
 | **AScore** | Best site AScore (higher = better) | `AScore_site_scores`, `AScore_pep_score`, `AScore_1..N`, `ProForma` | AScore >= 13 (~99%) | No (use `decoy-flr`) |
 | **PhosphoRS** | Peptide binomial *P* (lower = better) | `PhosphoRS_site_probs` (0–100%), `PhosphoRS_site_delta` | prob >= 75% (or >= 99%) | No (use `decoy-flr`) |
 | **LucXor** | `Luciphor_delta_score` (higher = better) | `Luciphor_site_scores`, `Luciphor_local_flr`, `Luciphor_global_flr` | `Luciphor_local_flr` <= 0.05 | **Yes** |
+
+### Reading `localize` probabilities (uncalibrated; use the score gap)
+
+`onsite localize` uses the PhosphoRS isoform weighting (`[cite:taus2011_phosphors]`): an isoform's weight is proportional to 1/*P*, where *P* is the binomial tail of its matched fragment ions. A gap of 14 nats (*P* ratio 10^6) already prints as 0.999999, and the matched ions are treated as independent although neighbouring b/y ions are not, so the printed probability is **not calibrated** and saturates near 1.0 for most PSMs. The probability itself is left as it is.
+
+The unclipped evidence is already written for every candidate as the score `onsite_site_delta`: the best `-10 log10 P` of an isoform that carries the site minus the best one that does not (dB; 0 = tie between isoforms). Use it rather than the probability to rank or filter: the larger the gap, the more reliable the top site. No calibrated probability is provided.
+
+### `onsite localize --score lucxor`
+
+`--score lucxor` scores a PTM-table class with onsite's own LucXor implementation (target and decoy score distributions, local and global FLR; `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`), using decoy residues for the FLR as in `[cite:ramsbottom2022_ptm_flr]`. It adds the PhosphoRS-style scores above, so `onsite_site_delta` is still written.
+
+| Option | Default | Description |
+|---|---|---|
+| `--score` | `phosphors` | `phosphors` or `lucxor` |
+| `--min-psms-model` (`--min-num-psms-model`) | `50` | PSMs of a class needed per charge state to fit its model; a class with fewer is skipped with a warning |
+| `--modeling-score-threshold` | from the score type | Score a PSM must pass to train the model (`1 - PEP` for QPX tables; 0.95 by default) |
+
+`--min-psms-model` counts PSMs per charge state within each class: a charge state with fewer training PSMs gets no model of its own (its PSMs use the nearest charge's model), and a class where no charge state reaches the minimum is skipped.
+
+| Candidate score | Meaning |
+|---|---|
+| `onsite_lucxor_delta` | LucXor delta score of the PSM (higher = better) |
+| `onsite_lucxor_local_flr` | Local FLR at that delta score |
+| `onsite_lucxor_global_flr` | Global FLR at that delta score |
+| `onsite_lucxor_site_score` | LucXor score of the site |
+
+These FLRs are not identical to those of `onsite lucxor` for phospho. The global FLR is made monotone (running minimum over increasing delta score); the local FLR is left as the calculator produces it and is not monotone. PSMs without ambiguity get no LucXor scores, and the FLR is reported as 1.0 where it cannot be fitted. Neutral losses are not applied to PTM-table classes under `--score lucxor` (classes labile under the activation are refused, and the table's losses are used only for labile classes), so `localize --ptm UNIMOD:21 --score lucxor` does not score the H3PO4 loss that `onsite lucxor` uses. Validate the decoy residue (`decoy` column of the PTM table) for each class before trusting its FLR: the `A` shipped for a class can misestimate its FLR.
 
 ## Bundled Test Data
 
