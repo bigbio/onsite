@@ -204,7 +204,7 @@ Global logging flags: `--quiet` / `-q` (warnings & errors only; `decoy-flr` stil
 | `--max-num-perm` | `0` | Skip peptides with more isoforms than this; `0` applies a cap of 1,000,000. Skipped localizations are counted in the summary |
 | `--score` | `phosphors` | `phosphors` or `lucxor` (see below) |
 
-With a QPX PSM table, only the rows whose `run_file_name` is the run of the mzML (file name without folder and extension, case-insensitive) are localized; rows of other runs are written back unchanged, and a table with no row of that run is refused. Training PSMs for `--score lucxor` are chosen by the `posterior_error_probability` column; rows where it is null never train the model, and a class with no usable PEP is skipped with a warning.
+With a QPX PSM table, only the rows whose `run_file_name` is the run of the mzML (file name without folder and extension, case-insensitive) are localized; rows of other runs are written back unchanged, and a table with no row of that run is refused. Only one known spectrum-file extension is removed from each name (after a trailing `.gz`), so `sample.raw.mzML` is the run `sample.raw` and matches neither `sample` nor `sample.raw` in the table; rename such a file to `sample.mzML`. Training PSMs for `--score lucxor` are chosen by the `posterior_error_probability` column; rows where it is null never train the model, and a class with no usable PEP is skipped with a warning.
 
 `--add-decoys` adds the decoy residues of each class (the `decoy` column) as candidate sites of the PhosphoRS-style scoring. Their candidates are written with the name `<Name>Decoy` (for example `AcetylDecoy`) and no accession, in the same `alternative_group` as the target sites, so the target probabilities of a PSM then sum to less than 1. It has no effect on the LucXor scores: LucXor always scores the decoy placements of the class's decoy residues.
 
@@ -251,6 +251,8 @@ Localization tools assume identifications are already filtered at the PSM level 
 
 The unclipped evidence is already written for every candidate as the score `onsite_site_delta`: the best `-10 log10 P` of an isoform that carries the site minus the best one that does not (dB; 0 = tie between isoforms). Use it rather than the probability to rank or filter: the larger the gap, the more reliable the top site. No calibrated probability is provided.
 
+Accuracy per class, by score gap and by LucXor FLR, with the protocol and its limits: [`docs/benchmarks/README.md`](docs/benchmarks/README.md).
+
 ### `onsite localize --score lucxor`
 
 `--score lucxor` scores a PTM-table class with onsite's own LucXor implementation (target and decoy score distributions, local and global FLR; `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`), using decoy residues for the FLR as in `[cite:ramsbottom2022_ptm_flr]`. It adds the PhosphoRS-style scores above, so `onsite_site_delta` is still written.
@@ -284,6 +286,7 @@ Two synthetic phosphopeptide library replicates are included in [`data/`](data/)
 - **Website:** [https://onsite.quantms.org](https://onsite.quantms.org)
 - **LLM Documentation:** [`llms.txt`](llms.txt) · [`docs/llms-full.txt`](docs/llms-full.txt) ([`onsite.quantms.org/llms.txt`](https://onsite.quantms.org/llms.txt))
 - **Benchmarks:** [`docs/benchmark.md`](docs/benchmark.md)
+- **Localization benchmark for PTM-table classes:** [`docs/benchmarks/README.md`](docs/benchmarks/README.md)
 - **Algorithms:** [`AScore`](docs/algorithms/ascore.md) · [`PhosphoRS`](docs/algorithms/phosphors.md) · [`LucXor`](docs/algorithms/lucxor.md)
 - **Architecture & Developer Docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`AGENTS.md`](AGENTS.md)
 - **Citations:** [`docs/citations.md`](docs/citations.md) · [`docs/citations.yaml`](docs/citations.yaml)

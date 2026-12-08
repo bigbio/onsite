@@ -1,0 +1,44 @@
+class	algo	estimate	threshold	n_pass	share_of_hard	estimated_flr	observed_error
+pY	A3	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	29886	0.9206740396167709	0.00784054490676657	0.004115639429833395
+pY	A3	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	31785	0.9791750100120145	0.013817280297111264	0.021173509517067757
+pY	A3	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	31785	0.9791750100120145	0.013817280297111264	0.021173509517067757
+pY	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	31905	0.982871753796864	0.0008227038813193154	0.0004388026955022273
+pY	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	31905	0.982871753796864	0.0008227038813193154	0.0004388026955022273
+pY	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	31905	0.982871753796864	0.0008227038813193154	0.0004388026955022273
+pY	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	29341		0.0013708946488602877	0.002692478102314168
+pY	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	29310		0.0013723445886117264	0.0026612077789150462
+acK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	19337	0.8949828751272795	0.00012769968085197416	0.0005688576304494486
+acK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	19337	0.8949828751272795	0.00012769968085197416	0.0005688576304494486
+acK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	19337	0.8949828751272795	0.00012769968085197416	0.0005688576304494486
+acK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	20749		0.0016749327817974847	0.005205070123861391
+acK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	20712		0.0016016555753358532	0.005021243723445346
+meK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	22970	0.8613642329470882	0.005866445633505482	0.006443186765346054
+meK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	22970	0.8613642329470882	0.005866445633505482	0.006443186765346054
+meK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	22970	0.8613642329470882	0.005866445633505482	0.006443186765346054
+meK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	22332		0.0270332994636486	0.007030270463908293
+meK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	21854		0.021758072337007862	0.006040084195113023
+ggK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	17682	0.9179255567668587	0.0009762243106028945	0.0029408437959507205
+ggK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	17682	0.9179255567668587	0.0009762243106028945	0.0029408437959507205
+ggK	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	17682	0.9179255567668587	0.0009762243106028945	0.0029408437959507205
+ggK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	17802		0.0015948524732188833	0.004606224019773059
+ggK	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	17695		0.0011460688543269914	0.0037298671941226333
+cit-syn	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	12934	0.5821668092001621	0.008533991534302432	0.029070666460491723
+cit-syn	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	14765	0.6645811765764955	0.04086965110604417	0.06407043684388758
+cit-syn	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	15208	0.6845208624026646	0.055005629478508324	0.07377695949500263
+cit-syn	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	19883		0.025265503307086025	0.012825026404466127
+cit-syn	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	19530		0.02218146741549295	0.010957501280081926
+ggK-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	23490	0.9746079163554892	0.003611013726882883	0.0017454235845040245
+ggK-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	23548	0.9770143556551324	0.003968077367343474	0.0023356548326821658
+ggK-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	23548	0.9770143556551324	0.003968077367343474	0.0023356548326821658
+ggK-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	20781		0.029334296761478095	0.004090274770222799
+ggK-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	20275		0.025479990010252095	0.0036991368680641184
+me-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	29097	0.9120458891013384	0.009529826004673772	0.00395229748771353
+me-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	29902	0.937278625834561	0.01582518300805705	0.010333756939335137
+me-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	29902	0.937278625834561	0.01582518300805705	0.010333756939335137
+me-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	24141		0.07033854938619968	0.013876807091669774
+me-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	23265		0.04949488043930339	0.01139050075220288
+cit-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.01	0	0.0		
+cit-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.05	0	0.0		
+cit-real	A5	LucXor global FLR <= threshold; estimated_flr = mean local FLR of passing PSMs	0.1	0	0.0		
+cit-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.75	460		0.03194993412384717	0.015217391304347827
+cit-real	A4d	decoy-residue FLR at PhosphoRS-style probability >= threshold	0.99	438		0.02348830773488308	0.00684931506849315
