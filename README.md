@@ -245,6 +245,8 @@ Localization tools assume identifications are already filtered at the PSM level 
 | **PhosphoRS** | Peptide binomial *P* (lower = better) | `PhosphoRS_site_probs` (0–100%), `PhosphoRS_site_delta` | prob >= 75% (or >= 99%) | No (use `decoy-flr`) |
 | **LucXor** | `Luciphor_delta_score` (higher = better) | `Luciphor_site_scores`, `Luciphor_local_flr`, `Luciphor_global_flr` | `Luciphor_local_flr` <= 0.05 | **Yes** |
 
+`onsite lucxor` currently writes the delta score only inside `Luciphor_site_scores`: the score of the top site is the delta, so the delta is the largest value of that list. The score column of its idParquet output keeps the input score, because the idParquet writer does not update it.
+
 ### Reading `localize` probabilities (uncalibrated; use the score gap)
 
 `onsite localize` uses the PhosphoRS isoform weighting (`[cite:taus2011_phosphors]`): an isoform's weight is proportional to 1/*P*, where *P* is the binomial tail of its matched fragment ions. A gap of 14 nats (*P* ratio 10^6) already prints as 0.999999, and the matched ions are treated as independent although neighbouring b/y ions are not, so the printed probability is **not calibrated** and saturates near 1.0 for most PSMs. The probability itself is left as it is.
@@ -273,6 +275,16 @@ Accuracy per class, by score gap and by LucXor FLR, with the protocol and its li
 | `onsite_lucxor_site_score` | LucXor score of the site |
 
 These FLRs are not identical to those of `onsite lucxor` for phospho. The global FLR is made monotone (running minimum over increasing delta score); the local FLR is left as the calculator produces it and is not monotone. PSMs without ambiguity get no LucXor scores, and the FLR is reported as 1.0 where it cannot be fitted. Neutral losses are not applied to PTM-table classes under `--score lucxor` (classes labile under the activation are refused, and the table's losses are used only for labile classes), so `localize --ptm UNIMOD:21 --score lucxor` does not score the H3PO4 loss that `onsite lucxor` uses. Validate the decoy residue (`decoy` column of the PTM table) for each class before trusting its FLR: the `A` shipped for a class can misestimate its FLR.
+
+Known limits of `--score lucxor`:
+
+- **FLR with decoy residue `A`.** The decoy-to-real ratio of the FLR is the number of PSMs whose best placement is a decoy over the number whose best placement is real, without scaling by the number of candidate sites. A PSM whose peptide has no `A` has no decoy placement and always counts as real. With few decoy PSMs the global FLR is therefore either very small or exactly 1, with nothing in between. A run and class with fewer than 2 decoy PSMs gets no FLR fit, and every PSM of it is reported with FLR 1.0.
+- **Terminal modifications.** Model training ignores N- and C-terminal modifications, while scoring of PTM-table classes includes them, so fragments of peptides with a terminal label are mismatched in training. Do not use `--score lucxor` on data with terminal labels (TMT, iTRAQ, N-terminal dimethyl) until this is fixed.
+- **y1 is not scored** (as in `onsite lucxor`). When the last two residues are both candidates only b(n-1) and y1 separate the two placements, so these PSMs end in ties far more often than with `localize`. For K classes y1 would not help with the defaults: the unmodified y1 of K (147.11) is below the default minimum m/z of 150.
+- **Split by charge.** A class and run where every charge state has fewer than `--min-psms-model` training PSMs is skipped, even when the charges together have enough; `localize` has no option to pool charges.
+- **SILAC.** A heavy-labelled K counts as already modified, so with heavy K labels the K classes are left unscored.
+
+For both scorings, the citrullination class (UNIMOD:7) lists R only: a deamidation on N or Q is never moved to R, but a +0.984 Da shift placed on R that really sits on N or Q is not recognised either. Use the `onsite_site_delta` gap to filter `localize` output; use the LucXor local FLR only for classes where the benchmark shows it calibrated (phospho, acetyl-K, methyl, GG-K), not for citrullination.
 
 ## Bundled Test Data
 

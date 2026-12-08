@@ -145,7 +145,11 @@ same denominator.
 - On the synthetic K classes `localize --score lucxor` reports many more ties than `localize`
   (acetyl-K 1,511 vs 302, methyl-K 3,669 vs 1,368) and about as many or fewer wrong calls; without
   ties both are at 99.3-99.9 %. These ties are PSMs whose top site scores are equal or whose
-  LucXor delta score is 0.
+  LucXor delta score is 0. They sit mostly on PSMs whose last two residues are both candidates
+  (acetyl-K 81 %, GG-K 76 %, methyl-K 69 %, synthetic citrullination 60 % of the ties): there only
+  b(n-1) and y1 separate the two placements, and the LucXor scoring does not use y1 (as in
+  `onsite lucxor`). `localize` scores y1. For K, adding y1 would not be enough with the defaults:
+  the unmodified y1 of K (147.11) is below the LucXor minimum m/z of 150.
 - Citrullination is the class where `localize --score lucxor` is worse than `localize` in wrong
   calls, not only in ties: 1,277 vs 397 on the synthetic peptides, and 83.8 % vs 89.5 % on the
   internal-hard subset.
@@ -153,7 +157,9 @@ same denominator.
   in a run: fewer than 50 training PSMs in every charge state. This happened in 12 of the 68
   synthetic citrullination runs (151 hard PSMs), 12 of the 22 biological citrullination runs
   (234 hard PSMs, 41 % of the set) and 1 of the 17 GG-K runs (5 hard PSMs). The log names the
-  class and the reason; `localize` without `--score` scores these PSMs. On biological
+  class and the reason; `localize` without `--score` scores these PSMs. The minimum applies per
+  charge state: in 6 of the 12 skipped biological citrullination runs the charge states together
+  had 50 or more training PSMs, and `localize` has no option to pool charges. On biological
   citrullination this puts `--score lucxor` at 58.9 % (40.6 % not scored), although 340 of the
   343 PSMs it scores agree with the engines.
 
@@ -183,9 +189,11 @@ tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
   (22,420 PSMs) and at 0.25 or more 4.7 % (676 PSMs); by LucXor delta, the lowest
   third (delta below 7.6) is 87.9 % correct, the middle third (7.6-25.1) 99.95 % and the top third
   100 %.
-- On biological citrullination every scored PSM has a local and global FLR of at least 0.25
-  (343 PSMs), so no FLR threshold passes any of them. This was observed; its cause was not
-  analysed.
+- On biological citrullination every scored PSM has a local and global FLR of 1.0 (343 PSMs), so
+  no FLR threshold passes any of them. The cause is decoy starvation, not the number of training
+  PSMs: a run and class with fewer than 2 decoy PSMs gets no FLR fit, and all 22 runs of this set
+  are in that case (2 decoy PSMs in the whole set). The same holds for 24 of the 56 scored
+  synthetic citrullination runs.
 
 ### Is the LucXor-model FLR honest?
 
@@ -220,6 +228,17 @@ thresholds are in [`data/flr_honesty.tsv`](data/flr_honesty.tsv).
 - Citrullination: the estimate is too low. At a global FLR of 0.01 the passing PSMs have 2.9 %
   wrong sites, at 0.05 they have 6.4 % (interval 5.3-7.5 %). Do not report a FLR for
   citrullination from this score.
+
+How the decoy residue `A` shapes this FLR: the decoy-to-real ratio is the number of PSMs whose
+best placement is a decoy over the number whose best placement is real, with no scaling by the
+number of candidate sites. A PSM whose peptide has no `A` has no decoy placement and always counts
+as real; that is 31-44 % of the hard PSMs per class (phospho-Y 33 %, acetyl-K 39 %, methyl-K 32 %,
+GG-K 36 %, synthetic citrullination 42 %). The ratios are small (phospho-Y 37 decoy PSMs to
+31,559 real, acetyl-K 5 to 19,881, methyl-K 150 to 22,076, GG-K 40 to 18,127), and the global FLR
+never exceeds about the ratio except where it is 1.0 (delta near 0, or no FLR fit). On the
+synthetic K and phospho-Y sets the largest global FLR below 1 is 0.0092, so `localize --score
+lucxor` has no PSM with a global FLR in [0.01, 0.25) there, and every PSM passing 0.05 also passes
+0.01. Runs with fewer than 2 decoy PSMs of a class get FLR 1.0 for every PSM (above).
 
 Supplement: decoy-residue FLR of the `localize` probability (`--add-decoys`, decoy residue A,
 estimate = decoy-to-target ratio of top sites scaled by the candidate-residue ratio) at
@@ -291,7 +310,11 @@ compared. Phospho LucXor output with four threads is also pinned byte for byte b
 | Phospho (measured on Y) | gap >= 20 dB (98.9-100 % correct on phospho-Y) | local FLR < 0.01 (99.96 %); global FLR estimate honest |
 | Acetyl-K, GG-K | gap >= 40 dB (99.8-100 %); 20-40 dB is 95.6-97.1 % | local FLR < 0.01 (99.8-100 %); global FLR estimate low by a factor 3-5, observed error below 0.3 % |
 | Methyl-K, methyl-K/R | gap >= 40 dB (99.3-100 %) | local FLR < 0.01 (100 %); global FLR estimate honest |
-| Citrullination | gap >= 80 dB (99.4-99.9 % on synthetic peptides, 99.0-100 % agreement on the biological set) | do not use its FLR: 2.9 % observed error at a global FLR of 0.01 and 6.4 % at 0.05; runs with few citrullinated PSMs get no score |
+| Citrullination | gap >= 80 dB (99.4-99.9 % on synthetic peptides, 99.0-100 % agreement on the biological set) | do not use its FLR: 2.9 % observed error at a global FLR of 0.01 and 6.4 % at 0.05; runs with fewer than 2 decoy PSMs get FLR 1.0 and runs with few training PSMs no score |
+
+In short: filter `localize` output on the `onsite_site_delta` gap. Use the local FLR of
+`localize --score lucxor` only for the classes where the table above shows it calibrated
+(phospho-Y, acetyl-K, methyl, GG-K), not for citrullination.
 
 Other notes:
 
@@ -318,6 +341,13 @@ Other notes:
 - The biological sets have no truth; their numbers are agreement with the search engines.
 - The synthetic phospho-Y and K pools have 2-3 runs each, so their bootstrap intervals are rough.
 - Only singly modified PSMs (one event of the class) are evaluated.
+- All sets are label-free. `--score lucxor` trains its model without N- and C-terminal
+  modifications but scores PTM-table classes with them, so it should not be used on data with
+  terminal labels (TMT, iTRAQ, N-terminal dimethyl) until this is fixed; such data were not tested.
+- With heavy SILAC labels on K, every K counts as already modified and `--score lucxor` leaves the
+  K classes unscored; no SILAC data were tested.
+- The citrullination class (UNIMOD:7) lists R only. A deamidation on N or Q is never moved to R,
+  but a +0.984 Da shift placed on R that really sits on N or Q is not recognised either.
 - The input PSM tables and the evaluation script are not in this repository; the tables in
   [`data/`](data/) are its output, and [`plots.py`](plots.py) draws every figure from them.
 
