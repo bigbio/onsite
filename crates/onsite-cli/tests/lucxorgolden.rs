@@ -149,6 +149,34 @@ fn golden_tsv(tag: &str, subcommand: &str, metas: &[&str], params: &[&str]) -> S
     tsv
 }
 
+/// Two output lines are the same when every field is equal, or both are numbers that differ by
+/// less than 1e-9 relative. The floating point sums and logarithms differ in the last digits
+/// between operating systems and CPU architectures, so the comparison is exact only on Linux,
+/// where the fixtures were produced.
+fn same_up_to_rounding(got: &str, want: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        return false;
+    }
+    let split = |s: &str| -> Vec<String> {
+        s.split(['|', ';', ',', '=', '\t', ':', '{', '}', ' '])
+            .map(str::to_string)
+            .collect()
+    };
+    let (g, w) = (split(got), split(want));
+    if g.len() != w.len() {
+        return false;
+    }
+    g.iter().zip(&w).all(|(a, b)| {
+        if a == b {
+            return true;
+        }
+        match (a.parse::<f64>(), b.parse::<f64>()) {
+            (Ok(x), Ok(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()),
+            _ => false,
+        }
+    })
+}
+
 /// Compares `actual` against the fixture line by line, ignoring line endings, and panics with
 /// the first differing line.
 fn assert_matches_fixture(actual: &str, fixture: &str) {
@@ -166,7 +194,7 @@ fn assert_matches_fixture(actual: &str, fixture: &str) {
     let mut line = 1usize;
     loop {
         match (got.next(), want.next()) {
-            (Some(g), Some(w)) if g == w => line += 1,
+            (Some(g), Some(w)) if g == w || same_up_to_rounding(g, w) => line += 1,
             // `lines` drops a trailing `\r`, so a fixture checked out with CRLF line endings
             // matches as long as every line does.
             (None, None) => return,
