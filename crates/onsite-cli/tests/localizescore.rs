@@ -178,6 +178,36 @@ fn to_tsv(rows: &[(String, Vec<ModificationCandidate>)]) -> String {
     tsv
 }
 
+/// Two output lines are the same when every field is equal, or both are numbers that differ by
+/// less than 1e-9 relative: summation order of the floating point sums differs in the last
+/// digits between CPU architectures.
+fn same_up_to_rounding(got: &str, want: &str) -> bool {
+    let split = |s: &str| -> Vec<String> {
+        s.split(['|', ';', ',', '=', '\t'])
+            .map(str::to_string)
+            .collect()
+    };
+    let (g, w) = (split(got), split(want));
+    if g.len() != w.len() {
+        return false;
+    }
+    g.iter().zip(&w).all(|(a, b)| {
+        if a == b {
+            return true;
+        }
+        let number = |s: &str| {
+            s.trim_start_matches("Some(")
+                .trim_end_matches(')')
+                .parse::<f64>()
+                .ok()
+        };
+        match (number(a), number(b)) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()),
+            _ => false,
+        }
+    })
+}
+
 fn assert_matches_fixture(actual: &str, fixture: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -193,7 +223,7 @@ fn assert_matches_fixture(actual: &str, fixture: &str) {
     let mut line = 1usize;
     loop {
         match (got.next(), want.next()) {
-            (Some(g), Some(w)) if g == w => line += 1,
+            (Some(g), Some(w)) if g == w || same_up_to_rounding(g, w) => line += 1,
             (None, None) => panic!(
                 "output differs from {} only in line endings",
                 path.display()
