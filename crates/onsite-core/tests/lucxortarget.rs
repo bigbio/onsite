@@ -178,44 +178,52 @@ fn rule_decoys_follow_the_decoy_column_and_losses_follow_lability() {
     assert!(stable.neutral_losses.is_empty());
 }
 
-/// Peptide with two serines (S0, S9) and a glycine (G5) between them; no alanine.
-const DECOY_PEPTIDE: &[u8] = b"SLLPEGDLPSEK";
+/// Peptide with two lysines (K3, K9), an alanine (A2) and a glycine (G4).
+const DECOY_PEPTIDE: &[u8] = b"PEAKGTIDLKER";
 
-fn decoy_count_inputs() -> (Vec<PsmRecord>, HashMap<i32, Spectrum>) {
-    let mut at_s0 = vec![0.0; DECOY_PEPTIDE.len()];
-    at_s0[0] = PHOSPHO_MASS;
-    let mut at_g5 = vec![0.0; DECOY_PEPTIDE.len()];
-    at_g5[5] = PHOSPHO_MASS;
+/// Two spectra with the acetyl on K3, one with it on A2 and one with it on G4; every PSM
+/// reports it on K3.
+fn decoy_count_inputs(mass: f64) -> (Vec<PsmRecord>, HashMap<i32, Spectrum>) {
     let mut spectra = HashMap::new();
-    spectra.insert(1, synthetic_spectrum(DECOY_PEPTIDE, &at_s0, 1));
-    spectra.insert(2, synthetic_spectrum(DECOY_PEPTIDE, &at_s0, 2));
-    spectra.insert(3, synthetic_spectrum(DECOY_PEPTIDE, &at_g5, 3));
-    let psms = vec![
-        psm(1, "S[UNIMOD:21]LLPEGDLPSEK"),
-        psm(2, "S[UNIMOD:21]LLPEGDLPSEK"),
-        psm(3, "SLLPEGDLPS[UNIMOD:21]EK"),
-    ];
+    for (scan, site) in [(1, 3usize), (2, 3), (3, 2), (4, 4)] {
+        let mut mods = vec![0.0; DECOY_PEPTIDE.len()];
+        mods[site] = mass;
+        spectra.insert(scan, synthetic_spectrum(DECOY_PEPTIDE, &mods, scan));
+    }
+    let psms = (1..=4)
+        .map(|scan| psm(scan, "PEAK[UNIMOD:1]GTIDLKER"))
+        .collect();
     (psms, spectra)
 }
 
 #[test]
 fn decoy_policy_changes_the_realised_decoy_counts() {
     let config = small_config();
-    let all_residues = LucXorTarget::phospho(&config);
-    let mut alanine = all_residues.clone();
-    alanine.decoy = DecoyPolicy::Residues(vec![b'A']);
+    let rule = |decoy: &str| {
+        let text = format!("{HEADER}1\tK\t{decoy}\t\t\t\n");
+        PtmTable::parse(&text).unwrap().leak().get(1).unwrap()
+    };
+    let alanine = LucXorTarget::from_rule(rule("A"), "HCD");
+    let star = LucXorTarget::from_rule(rule("*"), "HCD");
+    assert_eq!(alanine.decoy, DecoyPolicy::Residues(vec![b'A']));
+    assert_eq!(star.decoy, DecoyPolicy::NonTarget);
 
-    let (mut psms, spectra) = decoy_count_inputs();
-    let all_stats =
-        run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &all_residues, &config)
-            .unwrap();
-    let (mut psms, spectra) = decoy_count_inputs();
+    let (mut psms, spectra) = decoy_count_inputs(alanine.mass);
     let ala_stats =
         run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &alanine, &config).unwrap();
+    let (mut psms, spectra) = decoy_count_inputs(star.mass);
+    let star_stats =
+        run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &star, &config).unwrap();
 
-    assert!(all_stats.flr_decoy_count > 0, "{all_stats:?}");
-    assert_eq!(ala_stats.flr_decoy_count, 0, "{ala_stats:?}");
-    assert!(ala_stats.flr_real_count > all_stats.flr_real_count);
+    assert!(ala_stats.flr_decoy_count > 0, "{ala_stats:?}");
+    assert!(
+        star_stats.flr_decoy_count > ala_stats.flr_decoy_count,
+        "{star_stats:?} vs {ala_stats:?}"
+    );
+    assert!(
+        star_stats.decoy_permutations > ala_stats.decoy_permutations,
+        "{star_stats:?} vs {ala_stats:?}"
+    );
 }
 
 #[test]
@@ -250,6 +258,34 @@ fn rule_events_and_moves_stay_on_target_residues() {
     for p in &psms {
         assert_eq!(p.peptidoform, "PEPS[UNIMOD:1]KTIDEK[UNIMOD:1]R");
     }
+}
+
+#[test]
+fn unresolved_other_modifications_are_counted() {
+    let rule = embedded_rule(1);
+    let residues = b"PEKTIDEKLSKR";
+    let mut truth = vec![0.0; residues.len()];
+    truth[7] = rule.mass();
+    let mut spectra = HashMap::new();
+    let mut psms = Vec::new();
+    for scan in 1..=6 {
+        spectra.insert(scan, synthetic_spectrum(residues, &truth, scan));
+        psms.push(psm(scan, "PEK[UNIMOD:1]TIDEKLSKR"));
+    }
+    psms[0].peptidoform = "PEK[UNIMOD:1]TIDEKLS[UNIMOD:2200]KR".to_string();
+    psms[1].peptidoform = "PEK[UNIMOD:1]TIDEKLS[Foobar]KR".to_string();
+    psms[2].peptidoform = "PEK[UNIMOD:1]TIDEKLS[UNIMOD:2200]KR".to_string();
+    psms[3].peptidoform = "PEKTIDEKLS[Foobar]KR".to_string();
+    let target = LucXorTarget::from_rule(rule, "HCD");
+    let stats = run_lucxor_target_batch(
+        &mut psms,
+        |p| spectra.get(&p.scan),
+        &target,
+        &small_config(),
+    )
+    .unwrap();
+    assert_eq!(stats.unresolved_mods, 3, "{stats:?}");
+    assert_eq!(stats.unresolved_mod_names.len(), 2, "{stats:?}");
 }
 
 #[test]

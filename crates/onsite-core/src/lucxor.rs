@@ -3,6 +3,7 @@
 pub mod config;
 pub mod flr;
 pub mod models;
+pub mod ptmbatch;
 pub mod spectrum;
 pub mod target;
 
@@ -39,6 +40,17 @@ pub struct LucXorRunStats {
     pub flr_decoy_count: usize,
     pub relocated: usize,
     pub errors: usize,
+    /// Decoy permutations scored.
+    pub decoy_permutations: usize,
+    /// PTM-table targets: PSMs that carry the target and another modification of unknown mass;
+    /// they are not localized.
+    pub unresolved_mods: usize,
+    /// The distinct unknown modification names behind `unresolved_mods`, sorted; each is logged
+    /// once per run.
+    pub unresolved_mod_names: Vec<String>,
+    /// Unimod accessions of the PTM-table classes skipped because too few PSMs could train the
+    /// model.
+    pub skipped_classes: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +75,7 @@ struct Round1Outcome {
     pep_score: f64,
     delta_score_r2: f64,
     site_scores: BTreeMap<usize, f64>,
+    decoy_permutations: usize,
 }
 
 fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
@@ -197,6 +210,66 @@ enum PrepareOutcome {
     Error,
 }
 
+/// Why [`score_target_batch`] stopped.
+enum BatchError {
+    /// An invalid parameter.
+    Config(String),
+    /// Too few PSMs to train the model.
+    Model(String),
+}
+
+impl BatchError {
+    fn into_message(self) -> String {
+        match self {
+            BatchError::Config(msg) | BatchError::Model(msg) => msg,
+        }
+    }
+}
+
+/// Model, round-1 scores and FLR of one target over a PSM batch, before output.
+struct ScoredBatch {
+    prepared: Vec<PrepareOutcome>,
+    r1_outcomes: Vec<Option<Round1Outcome>>,
+    flr_calc: FlrCalculator,
+    stats: LucXorRunStats,
+    /// Per PSM, the unknown modification names that kept it from being localized.
+    unresolved: Vec<Vec<String>>,
+}
+
+/// Names of the modifications of `seq` outside the target class whose mass is unknown.
+fn unresolved_mod_names(target: &LucXorTarget, seq: &PeptideSequence) -> Vec<String> {
+    let base = target.without_target(seq);
+    let mut names: Vec<String> = Vec::new();
+    let mut check = |m: &Modification, origin: Option<char>| {
+        if !m.is_info_only() && m.mono_mass_for(origin).is_none() {
+            let name = m.canonical_name().to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    };
+    for (i, &aa) in base.residues.iter().enumerate() {
+        for m in base.residue_mods[i]
+            .iter()
+            .chain(base.global_mods_for_residue(aa))
+        {
+            check(m, Some(aa as char));
+        }
+    }
+    for m in base
+        .nterm_mods
+        .iter()
+        .chain(base.global_nterm_mods())
+        .chain(base.cterm_mods.iter())
+        .chain(base.global_cterm_mods())
+        .chain(base.unlocalized_mods.iter())
+        .chain(base.labile_mods.iter())
+    {
+        check(m, None);
+    }
+    names
+}
+
 /// Candidate target sites and decoy sites of `seq` (0-based residue indices).
 fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>, Vec<usize>) {
     let base = target
@@ -217,16 +290,32 @@ fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>,
     (real, decoy)
 }
 
+/// PSM preparation result: the outcome, its spectrum when it carries the target, and the
+/// unknown modification names that kept a PTM-table target PSM from being localized.
+type Prepared<'a> = (PrepareOutcome, Option<&'a Spectrum>, Vec<String>);
+
+/// For PTM-table targets, the unknown modification names of a PSM that carries the target and
+/// cannot be scored because of them; empty otherwise.
+fn unresolved_for_target(target: &LucXorTarget, seq: &PeptideSequence, valid: bool) -> Vec<String> {
+    if !target.uses_exact_other_mods() || target.count_events(seq) == 0 {
+        return Vec::new();
+    }
+    if valid && other_mod_masses(target, seq).is_some() {
+        return Vec::new();
+    }
+    unresolved_mod_names(target, seq)
+}
+
 fn prepare_lucxor_inputs<'a, F>(
     psms: &[PsmRecord],
     norm_scores: &[f64],
     target: &LucXorTarget,
     lookup_spectrum: F,
-) -> (Vec<PrepareOutcome>, Vec<LucXorSpectrum>)
+) -> (Vec<PrepareOutcome>, Vec<LucXorSpectrum>, Vec<Vec<String>>)
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
-    let mut prepared_raw: Vec<(PrepareOutcome, Option<&'a Spectrum>)> = psms
+    let mut prepared_raw: Vec<Prepared<'a>> = psms
         .par_iter()
         .enumerate()
         .map(|(idx, psm)| {
@@ -238,20 +327,25 @@ where
                         "failed to parse peptidoform '{}': {err}",
                         psm.peptidoform
                     );
-                    return (PrepareOutcome::Error, None);
+                    return (PrepareOutcome::Error, None, Vec::new());
                 }
             };
-            if let Err(err) = seq.validate_modifications() {
+            let validation = seq.validate_modifications();
+            let unresolved = unresolved_for_target(target, &seq, validation.is_ok());
+            if !unresolved.is_empty() {
+                return (PrepareOutcome::Error, None, unresolved);
+            }
+            if let Err(err) = validation {
                 log::warn!(
                     target: "lucxor",
                     "skipping PSM '{}' with unresolved modification: {err}",
                     psm.peptidoform
                 );
-                return (PrepareOutcome::Error, None);
+                return (PrepareOutcome::Error, None, Vec::new());
             }
             let orig_openms = seq.to_openms_string();
             let Some(spec_raw) = lookup_spectrum(psm) else {
-                return (PrepareOutcome::Error, None);
+                return (PrepareOutcome::Error, None, Vec::new());
             };
 
             let num_pps = candidate_sites(target, &seq).0.len();
@@ -272,13 +366,14 @@ where
                     has_target,
                 })),
                 if has_target { Some(spec_raw) } else { None },
+                Vec::new(),
             )
         })
         .collect();
 
     let mut unique_specs: Vec<&'a Spectrum> = Vec::new();
     let mut ptr_to_idx: HashMap<usize, usize> = HashMap::new();
-    for (outcome, spec_opt) in &mut prepared_raw {
+    for (outcome, spec_opt, _) in &mut prepared_raw {
         if let (PrepareOutcome::Ready(p), Some(spec)) = (outcome, *spec_opt) {
             let ptr_key = (spec as *const Spectrum) as usize;
             let sidx = *ptr_to_idx.entry(ptr_key).or_insert_with(|| {
@@ -295,8 +390,36 @@ where
         .par_iter()
         .map(|spec| LucXorSpectrum::from_spectrum(spec))
         .collect();
-    let prepared: Vec<PrepareOutcome> = prepared_raw.into_iter().map(|(o, _)| o).collect();
-    (prepared, lucxor_specs)
+    let mut prepared = Vec::with_capacity(prepared_raw.len());
+    let mut unresolved = Vec::with_capacity(prepared_raw.len());
+    for (outcome, _, names) in prepared_raw {
+        prepared.push(outcome);
+        unresolved.push(names);
+    }
+    (prepared, lucxor_specs, unresolved)
+}
+
+/// Number of PSMs per unknown modification name.
+fn unresolved_counts<'n>(
+    unresolved: impl Iterator<Item = &'n Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    for name in unresolved.flatten() {
+        *by_name.entry(name.clone()).or_default() += 1;
+    }
+    by_name
+}
+
+/// Logs each unknown modification name once with the number of PSMs it kept from being
+/// localized and records the names in `stats`.
+fn report_unresolved(stats: &mut LucXorRunStats, by_name: BTreeMap<String, usize>) {
+    for (name, count) in &by_name {
+        log::warn!(
+            target: "lucxor",
+            "modification '{name}' has no known mass: {count} PSM(s) carrying it were not localized"
+        );
+    }
+    stats.unresolved_mod_names = by_name.into_keys().collect();
 }
 
 fn apply_lucxor_output_in_place(
@@ -386,14 +509,65 @@ pub fn run_lucxor_target_batch<'a, F>(
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
+    let scored = score_target_batch(psms, lookup_spectrum, target, config)
+        .map_err(BatchError::into_message)?;
+    let ScoredBatch {
+        prepared,
+        r1_outcomes,
+        flr_calc,
+        mut stats,
+        unresolved,
+    } = scored;
+    report_unresolved(&mut stats, unresolved_counts(unresolved.iter()));
+
+    let flags: Vec<(bool, bool)> = psms
+        .par_iter_mut()
+        .enumerate()
+        .map(|(idx, psm)| {
+            apply_lucxor_output_in_place(
+                psm,
+                &prepared[idx],
+                r1_outcomes[idx].as_ref(),
+                &flr_calc,
+                target,
+            )
+        })
+        .collect();
+
+    for (relocated, is_err) in flags {
+        if is_err {
+            stats.errors += 1;
+        }
+        if relocated {
+            stats.relocated += 1;
+        }
+    }
+
+    Ok(stats)
+}
+
+/// Fits the model for `target` on `psms`, scores round 1 and fits the FLR. The returned stats
+/// leave `relocated` and `errors` at zero.
+fn score_target_batch<'a, F>(
+    psms: &[PsmRecord],
+    lookup_spectrum: F,
+    target: &LucXorTarget,
+    config: &LucXorConfig,
+) -> Result<ScoredBatch, BatchError>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
     if !config.fragment_mass_tolerance.is_finite() || config.fragment_mass_tolerance <= 0.0 {
-        return Err("fragment_mass_tolerance must be finite and > 0".to_string());
+        return Err(BatchError::Config(
+            "fragment_mass_tolerance must be finite and > 0".to_string(),
+        ));
     }
     let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
     let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
 
-    let (prepared, lucxor_specs) =
+    let (prepared, lucxor_specs, unresolved) =
         prepare_lucxor_inputs(psms, &norm_scores, target, lookup_spectrum);
+    let unresolved_mods = unresolved.iter().filter(|n| !n.is_empty()).count();
 
     let mut target_count = 0usize;
     let mut train_indices: Vec<usize> = Vec::new();
@@ -426,7 +600,7 @@ where
         })
         .collect();
 
-    let model = LucXorModel::build(&training_samples, config)?;
+    let model = LucXorModel::build(&training_samples, config).map_err(BatchError::Model)?;
     let training_psms = training_samples.len();
     drop(training_samples);
 
@@ -459,7 +633,16 @@ where
     drop(lucxor_specs);
 
     let mut flr_calc = FlrCalculator::new(config.min_delta_score);
-    for out in r1_outcomes.iter().flatten() {
+    let mut decoy_permutations = 0usize;
+    for (out, prep) in r1_outcomes.iter().zip(prepared.iter()) {
+        let Some(out) = out else {
+            continue;
+        };
+        decoy_permutations += out.decoy_permutations;
+        let unambiguous = matches!(prep, PrepareOutcome::Ready(p) if p.is_unambiguous);
+        if unambiguous && target.flr_on_ambiguous_only() {
+            continue;
+        }
         if out.delta_score_r1.is_finite() && out.delta_score_r1 > flr_calc.min_delta_score {
             flr_calc.add_psm(out.delta_score_r1, out.is_decoy_r1);
         }
@@ -468,40 +651,23 @@ where
     let flr_decoy_count = flr_calc.decoy_scores.len();
     flr_calc.fit();
 
-    let mut stats = LucXorRunStats {
+    let stats = LucXorRunStats {
         total: psms.len(),
         phospho: target_count,
         training_psms,
         flr_real_count,
         flr_decoy_count,
-        relocated: 0,
-        errors: 0,
+        decoy_permutations,
+        unresolved_mods,
+        ..Default::default()
     };
-
-    let flags: Vec<(bool, bool)> = psms
-        .par_iter_mut()
-        .enumerate()
-        .map(|(idx, psm)| {
-            apply_lucxor_output_in_place(
-                psm,
-                &prepared[idx],
-                r1_outcomes[idx].as_ref(),
-                &flr_calc,
-                target,
-            )
-        })
-        .collect();
-
-    for (relocated, is_err) in flags {
-        if is_err {
-            stats.errors += 1;
-        }
-        if relocated {
-            stats.relocated += 1;
-        }
-    }
-
-    Ok(stats)
+    Ok(ScoredBatch {
+        prepared,
+        r1_outcomes,
+        flr_calc,
+        stats,
+        unresolved,
+    })
 }
 
 pub fn run_lucxor_batch<'a, F>(
@@ -751,6 +917,7 @@ fn empty_round1_outcome() -> Round1Outcome {
         pep_score: 0.0,
         delta_score_r2: 0.0,
         site_scores: BTreeMap::new(),
+        decoy_permutations: 0,
     }
 }
 
@@ -853,12 +1020,14 @@ fn score_psm_round1(
         }
     });
 
+    let mut decoy_permutations = 0usize;
     if !prep.is_unambiguous && decoy_sites.len() >= num_mods {
         let decoy_total = binomial_coeff_u64(decoy_sites.len(), num_mods);
         if decoy_total <= perm_limit {
             for_each_combination(&decoy_sites, num_mods, |sites| {
                 let s = score_combo(&ctx, &mut scratch, sites, true);
                 update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+                decoy_permutations += 1;
             });
         } else if config.max_num_perm > 0 {
             log::warn!(
@@ -883,6 +1052,7 @@ fn score_psm_round1(
                 if seen.insert(combo.clone()) {
                     let s = score_combo(&ctx, &mut scratch, &combo, true);
                     update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+                    decoy_permutations += 1;
                 }
             }
         }
@@ -919,6 +1089,7 @@ fn score_psm_round1(
         pep_score: real_top1,
         delta_score_r2,
         site_scores,
+        decoy_permutations,
     }
 }
 

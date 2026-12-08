@@ -5,6 +5,12 @@
 //! modification there. With `add_decoys`, the rule's decoy residue joins the candidate sites
 //! so that a global FLR can be estimated from decoy-best PSMs [cite:ramsbottom2022_ptm_flr].
 //! Results are written as QPX modification candidates ([`ModificationCandidate`]).
+//!
+//! The LucXor model [cite:fermin2013_luciphor] can score the same classes
+//! ([`crate::lucxor::ptmbatch`]); its results ([`LucXorLocalization`]) are added to the
+//! candidates with [`add_lucxor_scores`].
+
+use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 
@@ -19,6 +25,14 @@ use crate::stats::binomial_coeff_u64;
 pub const SITE_DELTA_SCORE: &str = "onsite_site_delta";
 /// Candidate score: number of the rule's diagnostic ions found in the spectrum.
 pub const DIAGNOSTIC_SCORE: &str = "onsite_diagnostic_ions";
+/// Candidate score: LucXor delta score of the PSM (best minus second-best target placement).
+pub const LUCXOR_DELTA_SCORE: &str = "onsite_lucxor_delta";
+/// Candidate score: LucXor local false localization rate of the PSM.
+pub const LUCXOR_LOCAL_FLR_SCORE: &str = "onsite_lucxor_local_flr";
+/// Candidate score: LucXor global false localization rate of the PSM.
+pub const LUCXOR_GLOBAL_FLR_SCORE: &str = "onsite_lucxor_global_flr";
+/// Candidate score: LucXor score of the best placement with the site minus the best without it.
+pub const LUCXOR_SITE_SCORE: &str = "onsite_lucxor_site_score";
 
 #[derive(Debug, Clone)]
 pub struct LocalizeConfig {
@@ -270,6 +284,58 @@ pub fn site_candidates(
         });
     }
     out
+}
+
+/// LucXor localization of one modification class on one PSM with more candidate sites than
+/// modifications.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LucXorLocalization {
+    pub unimod: u32,
+    /// 1-based positions of the best placement, ascending.
+    pub best_positions: Vec<usize>,
+    pub delta: f64,
+    pub local_flr: f64,
+    pub global_flr: f64,
+    /// Score per 1-based candidate position.
+    pub site_scores: BTreeMap<usize, f64>,
+}
+
+fn lucxor_score(name: &str, value: f64, higher_better: bool) -> AdditionalScore {
+    AdditionalScore {
+        score_name: name.to_string(),
+        score_value: value,
+        higher_better: Some(higher_better),
+    }
+}
+
+/// Adds the LucXor scores of `lucxor` to the target candidates of the same class (matched by
+/// Unimod accession): the PSM delta score and FLRs on each, the site score where LucXor has
+/// one for the candidate position.
+pub fn add_lucxor_scores(
+    candidates: &mut [ModificationCandidate],
+    lucxor: &[LucXorLocalization],
+    rules: &[&'static PtmRule],
+) {
+    for lx in lucxor {
+        let Some(rule) = rules.iter().find(|r| r.unimod == lx.unimod) else {
+            continue;
+        };
+        for c in candidates.iter_mut().filter(|c| {
+            c.accession
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&rule.accession))
+        }) {
+            c.scores.extend([
+                lucxor_score(LUCXOR_DELTA_SCORE, lx.delta, true),
+                lucxor_score(LUCXOR_LOCAL_FLR_SCORE, lx.local_flr, false),
+                lucxor_score(LUCXOR_GLOBAL_FLR_SCORE, lx.global_flr, false),
+            ]);
+            let site = usize::try_from(c.position).ok();
+            if let Some(&v) = site.and_then(|p| lx.site_scores.get(&p)) {
+                c.scores.push(lucxor_score(LUCXOR_SITE_SCORE, v, true));
+            }
+        }
+    }
 }
 
 /// Localization of all requested modification types on one PSM.

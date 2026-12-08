@@ -144,6 +144,12 @@ impl LucXorTarget {
         matches!(self.kind, TargetKind::Rule(_))
     }
 
+    /// True for PTM-table targets: PSMs with a single candidate placement do not enter the FLR
+    /// estimate. The phospho target keeps them, as LuciPHOr2 does.
+    pub(crate) fn flr_on_ambiguous_only(&self) -> bool {
+        matches!(self.kind, TargetKind::Rule(_))
+    }
+
     /// The modification placed on residue `aa` of a localized peptidoform.
     pub(crate) fn site_modification(&self, aa: u8) -> Modification {
         match self.kind {

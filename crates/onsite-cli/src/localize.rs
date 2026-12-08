@@ -1,5 +1,6 @@
 //! `onsite localize`: site localization of any PTM-table modification, written as QPX
 //! `modification_candidates` (QPX PSM input) or as per-PSM site probability metavalues.
+//! With `--score lucxor` the LucXor delta score, FLRs and site scores are added.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -9,10 +10,15 @@ use std::time::Instant;
 use clap::{Args, ValueEnum};
 
 use onsite_core::localize::{
-    run_localize_batch, LocalizeConfig, LocalizeRunStats, PsmLocalization,
+    add_lucxor_scores, run_localize_batch, LocalizeConfig, LocalizeRunStats, LucXorLocalization,
+    PsmLocalization,
 };
-use onsite_core::psm::{format_py_site_dict, MetaValue, ModificationCandidate};
+use onsite_core::lucxor::config::{FragmentMethod, LucXorConfig};
+use onsite_core::lucxor::ptmbatch::run_lucxor_ptm_batch;
+use onsite_core::lucxor::LucXorRunStats;
+use onsite_core::psm::{format_py_site_dict, MetaValue, ModificationCandidate, PsmRecord};
 use onsite_core::ptm::{parse_unimod_accession, PtmRule, PtmTable};
+use onsite_core::spectrum::Spectrum;
 use onsite_io::{
     detect_output_format, is_qpx_psm_path, merge_candidates, read_identifications, read_qpx_psms,
     write_identifications, write_qpx_with_candidates, SpectrumStore,
@@ -44,6 +50,16 @@ impl ActivationArg {
             ActivationArg::Ethcd => "EThcD",
         }
     }
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScoreArg {
+    /// PhosphoRS-style isoform probabilities and site deltas.
+    #[value(name = "phosphors")]
+    Phosphors,
+    /// The above plus LucXor delta score, local and global FLR, and site scores per candidate.
+    #[value(name = "lucxor")]
+    Lucxor,
 }
 
 #[derive(Args, Debug)]
@@ -82,6 +98,117 @@ pub(crate) struct LocalizeArgs {
     /// Skip peptides with more isoforms than this (0 = no limit).
     #[arg(long = "max-num-perm", default_value_t = 0)]
     pub max_num_perm: usize,
+    /// Site scoring written to the output.
+    #[arg(long = "score", value_enum, default_value_t = ScoreArg::Phosphors)]
+    pub score: ScoreArg,
+    /// `--score lucxor`: PSMs of a class needed per charge state to fit its model; classes
+    /// with fewer are skipped.
+    #[arg(
+        long = "min-psms-model",
+        alias = "min-num-psms-model",
+        default_value_t = 50
+    )]
+    pub min_psms_model: usize,
+    /// `--score lucxor`: score a PSM must pass to train the model (default from the score type).
+    #[arg(long = "modeling-score-threshold")]
+    pub modeling_score_threshold: Option<f64>,
+}
+
+fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error::Error>> {
+    let fragment_method = match args.activation {
+        ActivationArg::Hcd => FragmentMethod::Hcd,
+        ActivationArg::Cid => FragmentMethod::Cid,
+        ActivationArg::Etd | ActivationArg::Ethcd => {
+            return Err(format!(
+                "--score lucxor models b/y fragments of CID or HCD spectra; --activation {} is not supported",
+                args.activation.as_str()
+            )
+            .into());
+        }
+    };
+    if args.min_psms_model < 2 {
+        return Err(format!(
+            "--min-psms-model must be >= 2 (got {})",
+            args.min_psms_model
+        )
+        .into());
+    }
+    if let Some(t) = args.modeling_score_threshold.filter(|t| !t.is_finite()) {
+        return Err(format!("--modeling-score-threshold must be finite (got {t})").into());
+    }
+    Ok(LucXorConfig {
+        fragment_method,
+        fragment_mass_tolerance: args.fragment_mass_tolerance,
+        fragment_mass_unit_ppm: args.fragment_mass_unit == TolUnit::Ppm,
+        max_num_perm: args.max_num_perm,
+        modeling_score_threshold: args.modeling_score_threshold,
+        min_num_psms_model: args.min_psms_model,
+        ..Default::default()
+    })
+}
+
+/// LucXor results per PSM, or empty lists when `--score lucxor` is not given.
+fn run_lucxor<'a, F>(
+    psms: &[PsmRecord],
+    lookup: F,
+    rules: &[&'static PtmRule],
+    args: &LocalizeArgs,
+    config: Option<&LucXorConfig>,
+) -> Result<Vec<Vec<LucXorLocalization>>, Box<dyn std::error::Error>>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    let Some(config) = config else {
+        return Ok(vec![Vec::new(); psms.len()]);
+    };
+    let activation = args.activation.as_str();
+    let (out, stats) = run_lucxor_ptm_batch(psms, lookup, rules, activation, config)?;
+    log_lucxor_summary(&stats);
+    Ok(out)
+}
+
+fn log_lucxor_summary(stats: &LucXorRunStats) {
+    let skipped: Vec<String> = stats
+        .skipped_classes
+        .iter()
+        .map(|u| format!("UNIMOD:{u}"))
+        .collect();
+    log::info!(
+        target: "summary",
+        "lucxor scoring: with_target={} training_psms={} flr_real={} flr_decoy={} decoy_permutations={} relocated={} unresolved_mods={} skipped_classes=[{}]",
+        stats.phospho,
+        stats.training_psms,
+        stats.flr_real_count,
+        stats.flr_decoy_count,
+        stats.decoy_permutations,
+        stats.relocated,
+        stats.unresolved_mods,
+        skipped.join(",")
+    );
+}
+
+/// Per-PSM LucXor metavalues for non-QPX outputs.
+fn lucxor_meta_keys(rule: &PtmRule) -> [String; 4] {
+    ["delta", "local_flr", "global_flr", "site_scores"]
+        .map(|k| format!("{META_PREFIX}{}_lucxor_{k}", rule.name))
+}
+
+fn lucxor_metas(lucxor: &[LucXorLocalization], rules: &[&'static PtmRule]) -> Vec<MetaValue> {
+    let mut metas = Vec::new();
+    for rule in rules {
+        let Some(lx) = lucxor.iter().find(|l| l.unimod == rule.unimod) else {
+            continue;
+        };
+        let [delta, local, global, sites] = lucxor_meta_keys(rule);
+        metas.push(MetaValue::double(delta, lx.delta));
+        metas.push(MetaValue::double(local, lx.local_flr));
+        metas.push(MetaValue::double(global, lx.global_flr));
+        metas.push(MetaValue::string(
+            sites,
+            format_py_site_dict(&lx.site_scores),
+        ));
+    }
+    metas
 }
 
 fn resolve_rules(args: &LocalizeArgs) -> Result<Vec<&'static PtmRule>, Box<dyn std::error::Error>> {
@@ -183,6 +310,10 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
     if !qpx_in {
         detect_output_format(&args.out_file)?;
     }
+    let lucxor = match args.score {
+        ScoreArg::Phosphors => None,
+        ScoreArg::Lucxor => Some(lucxor_config(&args)?),
+    };
     let config = LocalizeConfig {
         fragment_tolerance: tol,
         fragment_method_ppm: args.fragment_mass_unit == TolUnit::Ppm,
@@ -200,12 +331,22 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
         let table = read_qpx_psms(&args.id_file)?;
         log::info!(target: "input", "loaded {} PSMs from {}", table.psms.len(), args.id_file.display());
         let t_run = Instant::now();
-        let (locs, stats) = run_localize_batch(
+        let (mut locs, stats) = run_localize_batch(
             &table.psms,
             |p| store.find_spectrum(&p.spectrum_reference, p.scan),
             &rules,
             &config,
         );
+        let lucxor_locs = run_lucxor(
+            &table.psms,
+            |p| store.find_spectrum(&p.spectrum_reference, p.scan),
+            &rules,
+            &args,
+            lucxor.as_ref(),
+        )?;
+        for (loc, lx) in locs.iter_mut().zip(lucxor_locs.iter()) {
+            add_lucxor_scores(&mut loc.candidates, lx, &rules);
+        }
         let score_secs = t_run.elapsed().as_secs_f64();
         let replaced: HashSet<String> = rules
             .iter()
@@ -247,15 +388,27 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
         &rules,
         &config,
     );
+    let lucxor_locs = run_lucxor(
+        &dataset.psms,
+        |p| store.find_spectrum(&p.spectrum_reference, p.scan),
+        &rules,
+        &args,
+        lucxor.as_ref(),
+    )?;
     let score_secs = t_run.elapsed().as_secs_f64();
-    let managed: Vec<String> = rules
+    let mut managed: Vec<String> = rules
         .iter()
         .map(|r| format!("{META_PREFIX}{}_site_probs", r.name))
         .collect();
+    if lucxor.is_some() {
+        managed.extend(rules.iter().flat_map(|r| lucxor_meta_keys(r)));
+    }
     let managed_refs: Vec<&str> = managed.iter().map(String::as_str).collect();
     let mut psms = std::mem::take(&mut dataset.psms);
-    for (psm, loc) in psms.iter_mut().zip(locs.iter()) {
-        psm.replace_managed_metas(&managed_refs, site_prob_metas(loc, &rules));
+    for ((psm, loc), lx) in psms.iter_mut().zip(locs.iter()).zip(lucxor_locs.iter()) {
+        let mut metas = site_prob_metas(loc, &rules);
+        metas.extend(lucxor_metas(lx, &rules));
+        psm.replace_managed_metas(&managed_refs, metas);
     }
     let out = write_identifications(&args.out_file, &dataset, &psms)?;
     log_summary(
