@@ -1,6 +1,6 @@
 //! Native Arrow/Parquet reader and writer for `idParquet` directories.
 
-mod codec;
+pub(crate) mod codec;
 mod read;
 mod write;
 

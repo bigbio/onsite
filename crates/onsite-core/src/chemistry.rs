@@ -234,6 +234,11 @@ impl ModDb {
         }
     }
 
+    /// Every entry of the embedded table, in file order.
+    pub fn entries(&self) -> &[ModEntry] {
+        &self.entries
+    }
+
     pub fn unimod_to_openms_name(&self, unimod_num: u32) -> Option<&str> {
         self.unimod_to_short.get(&unimod_num).map(|s| s.as_str())
     }

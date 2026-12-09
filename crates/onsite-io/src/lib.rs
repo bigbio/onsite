@@ -5,6 +5,7 @@ pub mod idparquet;
 pub mod idxml;
 pub mod mzid;
 pub mod mzml;
+pub mod qpx;
 
 pub use id_io::{
     detect_format, detect_output_format, read_identifications, write_identifications, IdDataset,
@@ -17,3 +18,7 @@ pub use idparquet::{
 pub use idxml::{read_idxml, write_idxml, IdXmlError};
 pub use mzid::{read_mzid, write_mzid, MzidError};
 pub use mzml::{extract_scan_number, SpectrumStore};
+pub use qpx::{
+    is_qpx_psm_path, merge_candidates, read_qpx_psms, run_stem, write_qpx_with_candidates,
+    QpxError, QpxPsmTable,
+};

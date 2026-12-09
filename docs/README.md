@@ -125,6 +125,7 @@ onsite decoy-flr --ascore ascore.idparquet --phosphors phosphors.idparquet --luc
 ## Documentation
 
 - [Benchmarks & Statistics](benchmark.md)
+- [Localization benchmark for PTM-table classes](benchmarks/README.md)
 - [LLM Documentation Index](llms.txt) · [Full LLM Reference](llms-full.txt)
 - [AScore Algorithm Documentation](algorithms/ascore.md)
 - [PhosphoRS Algorithm Documentation](algorithms/phosphors.md)

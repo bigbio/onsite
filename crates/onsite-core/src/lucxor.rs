@@ -3,19 +3,21 @@
 pub mod config;
 pub mod flr;
 pub mod models;
+pub mod ptmbatch;
 pub mod spectrum;
+pub mod target;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 
-use crate::chemistry::{
-    residue_internal_mass, Modification, PeptideSequence, PHOSPHO_MASS, PROTON_MASS, WATER_MASS,
-};
+use crate::chemistry::{residue_internal_mass, PeptideSequence, PROTON_MASS, WATER_MASS};
 use crate::lucxor::config::{LucXorConfig, OXIDATION_MASS};
 use crate::lucxor::flr::FlrCalculator;
 use crate::lucxor::models::{ChargeModel, LucXorModel, TrainingSample};
 use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
+use crate::lucxor::target::LucXorTarget;
+use crate::proforma::Modification;
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
 use crate::spectrum::Spectrum;
 use crate::stats::{binomial_coeff_u64, for_each_combination};
@@ -31,12 +33,52 @@ const LUCXOR_MANAGED_METAS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct LucXorRunStats {
     pub total: usize,
+    /// PSMs that carry the target modification on at least one candidate site.
     pub phospho: usize,
     pub training_psms: usize,
     pub flr_real_count: usize,
     pub flr_decoy_count: usize,
     pub relocated: usize,
     pub errors: usize,
+    /// Decoy permutations scored.
+    pub decoy_permutations: usize,
+    /// PTM-table targets: PSMs that carry the target and another modification of unknown mass;
+    /// they are not localized.
+    pub unresolved_mods: usize,
+    /// The distinct unknown modification names behind `unresolved_mods`, sorted; each is logged
+    /// once per run.
+    pub unresolved_mod_names: Vec<String>,
+    /// Unimod accessions of the PTM-table classes skipped because too few PSMs could train the
+    /// model.
+    pub skipped_classes: Vec<u32>,
+}
+
+impl LucXorRunStats {
+    /// Adds the counts of another run; the unknown modification names and skipped classes are
+    /// merged.
+    pub fn add(&mut self, other: &LucXorRunStats) {
+        self.total += other.total;
+        self.phospho += other.phospho;
+        self.training_psms += other.training_psms;
+        self.flr_real_count += other.flr_real_count;
+        self.flr_decoy_count += other.flr_decoy_count;
+        self.relocated += other.relocated;
+        self.errors += other.errors;
+        self.decoy_permutations += other.decoy_permutations;
+        self.unresolved_mods += other.unresolved_mods;
+        for name in &other.unresolved_mod_names {
+            if !self.unresolved_mod_names.contains(name) {
+                self.unresolved_mod_names.push(name.clone());
+            }
+        }
+        self.unresolved_mod_names.sort();
+        for unimod in &other.skipped_classes {
+            if !self.skipped_classes.contains(unimod) {
+                self.skipped_classes.push(*unimod);
+            }
+        }
+        self.skipped_classes.sort_unstable();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -49,7 +91,7 @@ struct PreparedPsm {
     num_pps: usize,
     num_rps: usize,
     is_unambiguous: bool,
-    has_phospho: bool,
+    has_target: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +103,8 @@ struct Round1Outcome {
     pep_score: f64,
     delta_score_r2: f64,
     site_scores: BTreeMap<usize, f64>,
+    decoy_permutations: usize,
+    wrong_placements: u64,
 }
 
 fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
@@ -195,16 +239,113 @@ enum PrepareOutcome {
     Error,
 }
 
+/// Why [`score_target_batch`] stopped.
+enum BatchError {
+    /// An invalid parameter.
+    Config(String),
+    /// Too few PSMs to train the model.
+    Model(String),
+}
+
+impl BatchError {
+    fn into_message(self) -> String {
+        match self {
+            BatchError::Config(msg) | BatchError::Model(msg) => msg,
+        }
+    }
+}
+
+/// Model, round-1 scores and the (unfitted) FLR calculator of one target over a PSM batch, before
+/// output.
+struct ScoredBatch {
+    prepared: Vec<PrepareOutcome>,
+    r1_outcomes: Vec<Option<Round1Outcome>>,
+    flr_calc: FlrCalculator,
+    stats: LucXorRunStats,
+    /// Per PSM, the unknown modification names that kept it from being localized.
+    unresolved: Vec<Vec<String>>,
+}
+
+/// Names of the modifications of `seq` outside the target class whose mass is unknown.
+fn unresolved_mod_names(target: &LucXorTarget, seq: &PeptideSequence) -> Vec<String> {
+    let base = target.without_target(seq);
+    let mut names: Vec<String> = Vec::new();
+    let mut check = |m: &Modification, origin: Option<char>| {
+        if !m.is_info_only() && m.mono_mass_for(origin).is_none() {
+            let name = m.canonical_name().to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    };
+    for (i, &aa) in base.residues.iter().enumerate() {
+        for m in base.residue_mods[i]
+            .iter()
+            .chain(base.global_mods_for_residue(aa))
+        {
+            check(m, Some(aa as char));
+        }
+    }
+    for m in base
+        .nterm_mods
+        .iter()
+        .chain(base.global_nterm_mods())
+        .chain(base.cterm_mods.iter())
+        .chain(base.global_cterm_mods())
+        .chain(base.unlocalized_mods.iter())
+        .chain(base.labile_mods.iter())
+    {
+        check(m, None);
+    }
+    names
+}
+
+/// Candidate target sites and decoy sites of `seq` (0-based residue indices).
+fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>, Vec<usize>) {
+    let base = target
+        .uses_exact_other_mods()
+        .then(|| target.without_target(seq));
+    let mut real = Vec::new();
+    let mut decoy = Vec::new();
+    for (i, &aa) in seq.residues.iter().enumerate() {
+        if base.as_ref().is_some_and(|b| b.has_non_info_mod_at(i)) {
+            continue;
+        }
+        if target.is_target_residue(aa) {
+            real.push(i);
+        } else if target.is_decoy_residue(aa) {
+            decoy.push(i);
+        }
+    }
+    (real, decoy)
+}
+
+/// PSM preparation result: the outcome, its spectrum when it carries the target, and the
+/// unknown modification names that kept a PTM-table target PSM from being localized.
+type Prepared<'a> = (PrepareOutcome, Option<&'a Spectrum>, Vec<String>);
+
+/// For PTM-table targets, the unknown modification names of a PSM that carries the target and
+/// cannot be scored because of them; empty otherwise.
+fn unresolved_for_target(target: &LucXorTarget, seq: &PeptideSequence, valid: bool) -> Vec<String> {
+    if !target.uses_exact_other_mods() || target.count_events(seq) == 0 {
+        return Vec::new();
+    }
+    if valid && other_mod_masses(target, seq).is_some() {
+        return Vec::new();
+    }
+    unresolved_mod_names(target, seq)
+}
+
 fn prepare_lucxor_inputs<'a, F>(
     psms: &[PsmRecord],
     norm_scores: &[f64],
-    target_aas: &HashSet<u8>,
+    target: &LucXorTarget,
     lookup_spectrum: F,
-) -> (Vec<PrepareOutcome>, Vec<LucXorSpectrum>)
+) -> (Vec<PrepareOutcome>, Vec<LucXorSpectrum>, Vec<Vec<String>>)
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
-    let mut prepared_raw: Vec<(PrepareOutcome, Option<&'a Spectrum>)> = psms
+    let mut prepared_raw: Vec<Prepared<'a>> = psms
         .par_iter()
         .enumerate()
         .map(|(idx, psm)| {
@@ -216,29 +357,30 @@ where
                         "failed to parse peptidoform '{}': {err}",
                         psm.peptidoform
                     );
-                    return (PrepareOutcome::Error, None);
+                    return (PrepareOutcome::Error, None, Vec::new());
                 }
             };
-            if let Err(err) = seq.validate_modifications() {
+            let validation = seq.validate_modifications();
+            let unresolved = unresolved_for_target(target, &seq, validation.is_ok());
+            if !unresolved.is_empty() {
+                return (PrepareOutcome::Error, None, unresolved);
+            }
+            if let Err(err) = validation {
                 log::warn!(
                     target: "lucxor",
                     "skipping PSM '{}' with unresolved modification: {err}",
                     psm.peptidoform
                 );
-                return (PrepareOutcome::Error, None);
+                return (PrepareOutcome::Error, None, Vec::new());
             }
             let orig_openms = seq.to_openms_string();
             let Some(spec_raw) = lookup_spectrum(psm) else {
-                return (PrepareOutcome::Error, None);
+                return (PrepareOutcome::Error, None, Vec::new());
             };
 
-            let num_pps = seq
-                .residues
-                .iter()
-                .filter(|&&aa| target_aas.contains(&aa.to_ascii_uppercase()))
-                .count();
-            let num_rps = seq.count_mod("Phospho") + seq.count_mod("PhosphoDecoy");
-            let has_phospho = num_rps > 0;
+            let num_pps = candidate_sites(target, &seq).0.len();
+            let num_rps = target.count_events(&seq);
+            let has_target = num_rps > 0;
             let is_unambiguous = num_pps == num_rps;
 
             (
@@ -251,16 +393,17 @@ where
                     num_pps,
                     num_rps,
                     is_unambiguous,
-                    has_phospho,
+                    has_target,
                 })),
-                if has_phospho { Some(spec_raw) } else { None },
+                if has_target { Some(spec_raw) } else { None },
+                Vec::new(),
             )
         })
         .collect();
 
     let mut unique_specs: Vec<&'a Spectrum> = Vec::new();
     let mut ptr_to_idx: HashMap<usize, usize> = HashMap::new();
-    for (outcome, spec_opt) in &mut prepared_raw {
+    for (outcome, spec_opt, _) in &mut prepared_raw {
         if let (PrepareOutcome::Ready(p), Some(spec)) = (outcome, *spec_opt) {
             let ptr_key = (spec as *const Spectrum) as usize;
             let sidx = *ptr_to_idx.entry(ptr_key).or_insert_with(|| {
@@ -277,8 +420,36 @@ where
         .par_iter()
         .map(|spec| LucXorSpectrum::from_spectrum(spec))
         .collect();
-    let prepared: Vec<PrepareOutcome> = prepared_raw.into_iter().map(|(o, _)| o).collect();
-    (prepared, lucxor_specs)
+    let mut prepared = Vec::with_capacity(prepared_raw.len());
+    let mut unresolved = Vec::with_capacity(prepared_raw.len());
+    for (outcome, _, names) in prepared_raw {
+        prepared.push(outcome);
+        unresolved.push(names);
+    }
+    (prepared, lucxor_specs, unresolved)
+}
+
+/// Number of PSMs per unknown modification name.
+fn unresolved_counts<'n>(
+    unresolved: impl Iterator<Item = &'n Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+    for name in unresolved.flatten() {
+        *by_name.entry(name.clone()).or_default() += 1;
+    }
+    by_name
+}
+
+/// Logs each unknown modification name once with the number of PSMs it kept from being
+/// localized and records the names in `stats`.
+fn report_unresolved(stats: &mut LucXorRunStats, by_name: BTreeMap<String, usize>) {
+    for (name, count) in &by_name {
+        log::warn!(
+            target: "lucxor",
+            "modification '{name}' has no known mass: {count} PSM(s) carrying it were not localized"
+        );
+    }
+    stats.unresolved_mod_names = by_name.into_keys().collect();
 }
 
 fn apply_lucxor_output_in_place(
@@ -286,13 +457,14 @@ fn apply_lucxor_output_in_place(
     outcome: &PrepareOutcome,
     r1_opt: Option<&Round1Outcome>,
     flr_calc: &FlrCalculator,
+    target: &LucXorTarget,
 ) -> (bool, bool) {
     let prep = match outcome {
         PrepareOutcome::Ready(p) => p,
         PrepareOutcome::Error => return (false, true),
     };
 
-    let Some(r1) = r1_opt.filter(|_| prep.has_phospho) else {
+    let Some(r1) = r1_opt.filter(|_| prep.has_target) else {
         let metas = vec![
             MetaValue::string("search_engine_sequence", prep.orig_openms.clone()),
             MetaValue::double("Luciphor_pep_score", 0.0),
@@ -307,7 +479,7 @@ fn apply_lucxor_output_in_place(
         return (false, false);
     };
 
-    let best_seq = build_localized_sequence(prep, r1);
+    let best_seq = build_localized_sequence(prep, r1, target);
     let pep_score = r1.pep_score;
     let delta_score = r1.delta_score_r2;
 
@@ -337,6 +509,8 @@ fn apply_lucxor_output_in_place(
     (relocated, false)
 }
 
+/// Phospho LucXor on `psms` in place: [`run_lucxor_target_batch`] with
+/// [`LucXorTarget::phospho`].
 pub fn run_lucxor_batch_in_place<'a, F>(
     psms: &mut [PsmRecord],
     lookup_spectrum: F,
@@ -345,112 +519,49 @@ pub fn run_lucxor_batch_in_place<'a, F>(
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
-    if !config.fragment_mass_tolerance.is_finite() || config.fragment_mass_tolerance <= 0.0 {
-        return Err("fragment_mass_tolerance must be finite and > 0".to_string());
-    }
-    let target_aas = config.target_amino_acids();
-    let nl_masses = config.parsed_neutral_loss_masses();
-    let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
-    let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
+    run_lucxor_target_batch(
+        psms,
+        lookup_spectrum,
+        &LucXorTarget::phospho(config),
+        config,
+    )
+}
 
-    let (prepared, lucxor_specs) =
-        prepare_lucxor_inputs(psms, &norm_scores, &target_aas, lookup_spectrum);
-
-    let mut phospho_count = 0usize;
-    let mut train_indices: Vec<usize> = Vec::new();
-    for (idx, outcome) in prepared.iter().enumerate() {
-        let PrepareOutcome::Ready(p) = outcome else {
-            continue;
-        };
-        if p.num_pps > 0 && p.num_rps > 0 {
-            phospho_count += 1;
-            let passes = if higher_better {
-                p.input_score >= model_thresh
-            } else {
-                p.input_score <= model_thresh
-            };
-            if passes {
-                train_indices.push(idx);
-            }
-        }
-    }
-
-    let training_samples: Vec<TrainingSample<'_>> = train_indices
-        .iter()
-        .filter_map(|&idx| match &prepared[idx] {
-            PrepareOutcome::Ready(p) => p.spec_idx.map(|sidx| TrainingSample {
-                sequence: &p.seq,
-                charge: p.charge,
-                spectrum: &lucxor_specs[sidx],
-            }),
-            PrepareOutcome::Error => None,
-        })
-        .collect();
-
-    let model = LucXorModel::build(&training_samples, config)?;
-    let training_psms = training_samples.len();
-    drop(training_samples);
-
-    let r1_outcomes: Vec<Option<Round1Outcome>> = prepared
-        .par_iter()
-        .map(|outcome| {
-            let PrepareOutcome::Ready(p) = outcome else {
-                return None;
-            };
-            let sidx = p.spec_idx?;
-            let lspec = &lucxor_specs[sidx];
-            if !p.has_phospho || lspec.is_empty() {
-                return None;
-            }
-            if config.scoring_threshold.is_finite() && config.scoring_threshold > 0.0 {
-                let passes_scoring = if higher_better {
-                    p.input_score.is_finite() && p.input_score >= config.scoring_threshold
-                } else {
-                    p.input_score.is_finite() && p.input_score <= config.scoring_threshold
-                };
-                if !passes_scoring {
-                    return None;
-                }
-            }
-            let charge_model = model.get_charge_model(p.charge)?;
-            Some(score_psm_round1(
-                p,
-                lspec,
-                charge_model,
-                config,
-                &target_aas,
-                &nl_masses,
-            ))
-        })
-        .collect();
-
-    drop(lucxor_specs);
-
-    let mut flr_calc = FlrCalculator::new(config.min_delta_score);
-    for out in r1_outcomes.iter().flatten() {
-        if out.delta_score_r1.is_finite() && out.delta_score_r1 > flr_calc.min_delta_score {
-            flr_calc.add_psm(out.delta_score_r1, out.is_decoy_r1);
-        }
-    }
-    let flr_real_count = flr_calc.real_scores.len();
-    let flr_decoy_count = flr_calc.decoy_scores.len();
+/// LucXor localization of `target` on `psms` in place: fits the CID/HCD model on the PSMs that
+/// carry the target and pass the modelling threshold, scores every target permutation and the
+/// decoy permutations, fits the FLR, and writes the best localization with its scores.
+pub fn run_lucxor_target_batch<'a, F>(
+    psms: &mut [PsmRecord],
+    lookup_spectrum: F,
+    target: &LucXorTarget,
+    config: &LucXorConfig,
+) -> Result<LucXorRunStats, String>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    let scored = score_target_batch(psms, lookup_spectrum, target, config)
+        .map_err(BatchError::into_message)?;
+    let ScoredBatch {
+        prepared,
+        r1_outcomes,
+        mut flr_calc,
+        mut stats,
+        unresolved,
+    } = scored;
     flr_calc.fit();
-
-    let mut stats = LucXorRunStats {
-        total: psms.len(),
-        phospho: phospho_count,
-        training_psms,
-        flr_real_count,
-        flr_decoy_count,
-        relocated: 0,
-        errors: 0,
-    };
+    report_unresolved(&mut stats, unresolved_counts(unresolved.iter()));
 
     let flags: Vec<(bool, bool)> = psms
         .par_iter_mut()
         .enumerate()
         .map(|(idx, psm)| {
-            apply_lucxor_output_in_place(psm, &prepared[idx], r1_outcomes[idx].as_ref(), &flr_calc)
+            apply_lucxor_output_in_place(
+                psm,
+                &prepared[idx],
+                r1_outcomes[idx].as_ref(),
+                &flr_calc,
+                target,
+            )
         })
         .collect();
 
@@ -464,6 +575,134 @@ where
     }
 
     Ok(stats)
+}
+
+/// Fits the model for `target` on `psms` and scores round 1; the returned FLR calculator holds the
+/// PSMs of the FLR and is not fitted. The returned stats leave `relocated` and `errors` at zero.
+fn score_target_batch<'a, F>(
+    psms: &[PsmRecord],
+    lookup_spectrum: F,
+    target: &LucXorTarget,
+    config: &LucXorConfig,
+) -> Result<ScoredBatch, BatchError>
+where
+    F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+{
+    if !config.fragment_mass_tolerance.is_finite() || config.fragment_mass_tolerance <= 0.0 {
+        return Err(BatchError::Config(
+            "fragment_mass_tolerance must be finite and > 0".to_string(),
+        ));
+    }
+    let (score_type, higher_better, norm_scores) = normalize_input_scores(psms);
+    let model_thresh = resolve_modeling_threshold(config, &score_type, &norm_scores);
+
+    let (prepared, lucxor_specs, unresolved) =
+        prepare_lucxor_inputs(psms, &norm_scores, target, lookup_spectrum);
+    let unresolved_mods = unresolved.iter().filter(|n| !n.is_empty()).count();
+
+    let mut target_count = 0usize;
+    let mut train_indices: Vec<usize> = Vec::new();
+    for (idx, outcome) in prepared.iter().enumerate() {
+        let PrepareOutcome::Ready(p) = outcome else {
+            continue;
+        };
+        if p.num_pps > 0 && p.num_rps > 0 {
+            target_count += 1;
+            let passes = p.input_score.is_finite()
+                && if higher_better {
+                    p.input_score >= model_thresh
+                } else {
+                    p.input_score <= model_thresh
+                };
+            if passes {
+                train_indices.push(idx);
+            }
+        }
+    }
+
+    let training_samples: Vec<TrainingSample<'_>> = train_indices
+        .iter()
+        .filter_map(|&idx| match &prepared[idx] {
+            PrepareOutcome::Ready(p) => p.spec_idx.map(|sidx| TrainingSample {
+                sequence: &p.seq,
+                charge: p.charge,
+                spectrum: &lucxor_specs[sidx],
+                terminal_mods: target.uses_exact_other_mods(),
+            }),
+            PrepareOutcome::Error => None,
+        })
+        .collect();
+
+    let model = LucXorModel::build(&training_samples, config).map_err(BatchError::Model)?;
+    let training_psms = training_samples.len();
+    drop(training_samples);
+
+    let r1_outcomes: Vec<Option<Round1Outcome>> = prepared
+        .par_iter()
+        .map(|outcome| {
+            let PrepareOutcome::Ready(p) = outcome else {
+                return None;
+            };
+            let sidx = p.spec_idx?;
+            let lspec = &lucxor_specs[sidx];
+            if !p.has_target || lspec.is_empty() {
+                return None;
+            }
+            if config.scoring_threshold.is_finite() && config.scoring_threshold > 0.0 {
+                let passes_scoring = if higher_better {
+                    p.input_score.is_finite() && p.input_score >= config.scoring_threshold
+                } else {
+                    p.input_score.is_finite() && p.input_score <= config.scoring_threshold
+                };
+                if !passes_scoring {
+                    return None;
+                }
+            }
+            let charge_model = model.get_charge_model(p.charge)?;
+            Some(score_psm_round1(p, lspec, charge_model, config, target))
+        })
+        .collect();
+
+    drop(lucxor_specs);
+
+    let mut flr_calc = FlrCalculator::new(config.min_delta_score);
+    let mut decoy_permutations = 0usize;
+    for (out, prep) in r1_outcomes.iter().zip(prepared.iter()) {
+        let Some(out) = out else {
+            continue;
+        };
+        decoy_permutations += out.decoy_permutations;
+        let unambiguous = matches!(prep, PrepareOutcome::Ready(p) if p.is_unambiguous);
+        if unambiguous && target.flr_on_ambiguous_only() {
+            continue;
+        }
+        if out.delta_score_r1.is_finite() && out.delta_score_r1 > flr_calc.min_delta_score {
+            flr_calc.add_psm(out.delta_score_r1, out.is_decoy_r1);
+            if target.scales_decoy_ratio() {
+                flr_calc.add_placements(out.wrong_placements, out.decoy_permutations as u64);
+            }
+        }
+    }
+    let flr_real_count = flr_calc.real_scores.len();
+    let flr_decoy_count = flr_calc.decoy_scores.len();
+
+    let stats = LucXorRunStats {
+        total: psms.len(),
+        phospho: target_count,
+        training_psms,
+        flr_real_count,
+        flr_decoy_count,
+        decoy_permutations,
+        unresolved_mods,
+        ..Default::default()
+    };
+    Ok(ScoredBatch {
+        prepared,
+        r1_outcomes,
+        flr_calc,
+        stats,
+        unresolved,
+    })
 }
 
 pub fn run_lucxor_batch<'a, F>(
@@ -484,13 +723,73 @@ struct Round1ScoringContext<'a> {
     max_z: i32,
     cumsum: Vec<f64>,
     total_unmod_mass: f64,
-    ox_prefix: Vec<usize>,
+    other_masses: OtherModMasses,
     target_prefix: Vec<usize>,
     total_targets: usize,
     spec: &'a LucXorSpectrum,
     charge_model: &'a ChargeModel,
     config: &'a LucXorConfig,
-    nl_masses: &'a [f64],
+    target: &'a LucXorTarget,
+}
+
+/// Mass of the modifications outside the target class carried by each b ion (`b[i]`: residues
+/// before `i`) and y ion (`y[i]`: residues from `i` on).
+struct OtherModMasses {
+    b: Vec<f64>,
+    y: Vec<f64>,
+}
+
+fn mods_mass<'m>(
+    mods: impl Iterator<Item = &'m Modification>,
+    origin: Option<char>,
+) -> Option<f64> {
+    let mut total = 0.0f64;
+    for m in mods.filter(|m| !m.is_info_only()) {
+        total += m.mono_mass_for(origin)?;
+    }
+    Some(total)
+}
+
+/// For the phospho target every residue with another modification adds one oxidation; for
+/// PTM-table targets the exact masses of the other residue and terminal modifications are used.
+/// `None` when a modification mass is unknown.
+fn other_mod_masses(target: &LucXorTarget, seq: &PeptideSequence) -> Option<OtherModMasses> {
+    let n = seq.len();
+    if !target.uses_exact_other_mods() {
+        let mut ox_prefix = vec![0usize; n + 1];
+        for i in 0..n {
+            let is_non_target = seq.residue_mods[i]
+                .iter()
+                .any(|m| !m.is_info_only() && !target.matches(m));
+            ox_prefix[i + 1] = ox_prefix[i] + usize::from(is_non_target);
+        }
+        let b = (0..=n)
+            .map(|i| ox_prefix[i] as f64 * OXIDATION_MASS)
+            .collect();
+        let y = (0..=n)
+            .map(|i| (ox_prefix[n] - ox_prefix[i]) as f64 * OXIDATION_MASS)
+            .collect();
+        return Some(OtherModMasses { b, y });
+    }
+    let base = target.without_target(seq);
+    let mut residue = Vec::with_capacity(n);
+    for (i, &aa) in base.residues.iter().enumerate() {
+        let mods = base.residue_mods[i]
+            .iter()
+            .chain(base.global_mods_for_residue(aa));
+        residue.push(mods_mass(mods, Some(aa as char))?);
+    }
+    let nterm = mods_mass(base.nterm_mods.iter().chain(base.global_nterm_mods()), None)?;
+    let cterm = mods_mass(base.cterm_mods.iter().chain(base.global_cterm_mods()), None)?;
+    let mut b = vec![nterm; n + 1];
+    for i in 0..n {
+        b[i + 1] = b[i] + residue[i];
+    }
+    let mut y = vec![cterm; n + 1];
+    for i in (0..n).rev() {
+        y[i] = y[i + 1] + residue[i];
+    }
+    Some(OtherModMasses { b, y })
 }
 
 struct Round1Scratch {
@@ -555,25 +854,27 @@ fn score_combo(
     scratch.theo_mz.clear();
     scratch.ion_types.clear();
 
-    let mod_mass = if is_decoy {
-        ctx.config.decoy_mass
+    let (mod_mass, nl_masses) = if is_decoy {
+        (
+            ctx.target.decoy_mass,
+            ctx.target.decoy_neutral_losses.as_slice(),
+        )
     } else {
-        PHOSPHO_MASS
+        (ctx.target.mass, ctx.target.neutral_losses.as_slice())
     };
     let min_mz = ctx.config.min_mz;
     for z in 1..ctx.max_z {
         let zf = z as f64;
         for i in 2..n {
             let b_mods = scratch.mod_prefix[i] as f64;
-            let b_ox = ctx.ox_prefix[i] as f64;
             let b_mass =
-                ctx.cumsum[i] + b_mods * mod_mass + b_ox * OXIDATION_MASS + PROTON_MASS * zf;
+                ctx.cumsum[i] + b_mods * mod_mass + ctx.other_masses.b[i] + PROTON_MASS * zf;
             let b_mz = b_mass / zf;
             if b_mz > min_mz {
                 scratch.theo_mz.push(b_mz);
                 scratch.ion_types.push(b'b');
                 if ctx.target_prefix[i] > 0 {
-                    for &nl in ctx.nl_masses {
+                    for &nl in nl_masses {
                         let nl_mz = (b_mass + nl) / zf;
                         if nl_mz > min_mz {
                             scratch.theo_mz.push(nl_mz);
@@ -583,12 +884,11 @@ fn score_combo(
                 }
             }
         }
-        for i in 1..(n - 1) {
+        for i in 1..(n - usize::from(!ctx.target.scores_first_y_ion())) {
             let y_mods = (total_mods - scratch.mod_prefix[i]) as f64;
-            let y_ox = (ctx.ox_prefix[n] - ctx.ox_prefix[i]) as f64;
             let y_mass = (ctx.total_unmod_mass - ctx.cumsum[i])
                 + y_mods * mod_mass
-                + y_ox * OXIDATION_MASS
+                + ctx.other_masses.y[i]
                 + WATER_MASS
                 + PROTON_MASS * zf;
             let y_mz = y_mass / zf;
@@ -596,7 +896,7 @@ fn score_combo(
                 scratch.theo_mz.push(y_mz);
                 scratch.ion_types.push(b'y');
                 if (ctx.total_targets - ctx.target_prefix[i]) > 0 {
-                    for &nl in ctx.nl_masses {
+                    for &nl in nl_masses {
                         let nl_mz = (y_mass + nl) / zf;
                         if nl_mz > min_mz {
                             scratch.theo_mz.push(nl_mz);
@@ -652,6 +952,8 @@ fn empty_round1_outcome() -> Round1Outcome {
         pep_score: 0.0,
         delta_score_r2: 0.0,
         site_scores: BTreeMap::new(),
+        decoy_permutations: 0,
+        wrong_placements: 0,
     }
 }
 
@@ -660,8 +962,7 @@ fn score_psm_round1(
     spec: &LucXorSpectrum,
     charge_model: &ChargeModel,
     config: &LucXorConfig,
-    target_aas: &HashSet<u8>,
-    nl_masses: &[f64],
+    target: &LucXorTarget,
 ) -> Round1Outcome {
     let n = prep.seq.len();
     let num_mods = prep.num_rps;
@@ -676,27 +977,16 @@ fn score_psm_round1(
     }
     let total_unmod_mass = cumsum[n];
 
-    let mut ox_prefix = vec![0usize; n + 1];
-    for i in 0..n {
-        let is_non_target = prep.seq.residue_mods[i]
-            .iter()
-            .any(|m| !m.is_info_only() && !m.is_target_phospho(true));
-        ox_prefix[i + 1] = ox_prefix[i] + usize::from(is_non_target);
-    }
+    let Some(other_masses) = other_mod_masses(target, &prep.seq) else {
+        return empty_round1_outcome();
+    };
 
     let mut target_prefix = vec![0usize; n + 1];
-    let mut real_sites = Vec::new();
-    let mut decoy_sites = Vec::new();
     for (i, &aa) in prep.seq.residues.iter().enumerate() {
-        let is_t = target_aas.contains(&aa.to_ascii_uppercase());
-        target_prefix[i + 1] = target_prefix[i] + usize::from(is_t);
-        if is_t {
-            real_sites.push(i);
-        } else {
-            decoy_sites.push(i);
-        }
+        target_prefix[i + 1] = target_prefix[i] + usize::from(target.is_target_residue(aa));
     }
     let total_targets = target_prefix[n];
+    let (real_sites, decoy_sites) = candidate_sites(target, &prep.seq);
 
     const UNBOUNDED_SAFETY_CAP: u64 = 1_000_000;
     let perm_limit = if config.max_num_perm == 0 {
@@ -725,13 +1015,13 @@ fn score_psm_round1(
         max_z,
         cumsum,
         total_unmod_mass,
-        ox_prefix,
+        other_masses,
         target_prefix,
         total_targets,
         spec,
         charge_model,
         config,
-        nl_masses,
+        target,
     };
     let mut scratch = Round1Scratch::new(n, max_z);
 
@@ -766,12 +1056,14 @@ fn score_psm_round1(
         }
     });
 
+    let mut decoy_permutations = 0usize;
     if !prep.is_unambiguous && decoy_sites.len() >= num_mods {
         let decoy_total = binomial_coeff_u64(decoy_sites.len(), num_mods);
         if decoy_total <= perm_limit {
             for_each_combination(&decoy_sites, num_mods, |sites| {
                 let s = score_combo(&ctx, &mut scratch, sites, true);
                 update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+                decoy_permutations += 1;
             });
         } else if config.max_num_perm > 0 {
             log::warn!(
@@ -796,6 +1088,7 @@ fn score_psm_round1(
                 if seen.insert(combo.clone()) {
                     let s = score_combo(&ctx, &mut scratch, &combo, true);
                     update_top2(&mut all_top1, &mut all_top2, &mut all_count, s);
+                    decoy_permutations += 1;
                 }
             }
         }
@@ -832,24 +1125,23 @@ fn score_psm_round1(
         pep_score: real_top1,
         delta_score_r2,
         site_scores,
+        decoy_permutations,
+        wrong_placements: real_total - 1,
     }
 }
 
-fn build_localized_sequence(prep: &PreparedPsm, r1: &Round1Outcome) -> PeptideSequence {
+fn build_localized_sequence(
+    prep: &PreparedPsm,
+    r1: &Round1Outcome,
+    target: &LucXorTarget,
+) -> PeptideSequence {
     if !r1.has_real_perms {
         return prep.seq.clone();
     }
-    let mut localized = prep.seq.without_target_phospho(true);
+    let mut localized = target.without_target(&prep.seq);
     for &pos in &r1.best_sites {
-        let aa = localized.residues[pos].to_ascii_uppercase();
-        localized.add_residue_mod(
-            pos,
-            if aa == b'A' {
-                Modification::phospho_decoy()
-            } else {
-                Modification::phospho()
-            },
-        );
+        let aa = localized.residues[pos];
+        localized.add_residue_mod(pos, target.site_modification(aa));
     }
     localized
 }

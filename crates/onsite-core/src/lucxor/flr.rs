@@ -17,6 +17,8 @@ pub struct FlrCalculator {
     pub decoy_scores: Vec<f64>,
     pub max_delta_score: f64,
     pub mapping: Vec<(f64, f64, f64)>,
+    wrong_placements: u64,
+    decoy_placements: u64,
 }
 
 impl FlrCalculator {
@@ -27,7 +29,37 @@ impl FlrCalculator {
             decoy_scores: Vec::new(),
             max_delta_score: 0.0,
             mapping: Vec::new(),
+            wrong_placements: 0,
+            decoy_placements: 0,
         }
+    }
+
+    /// Adds the placements of one PSM to the counts that scale the decoy-to-real ratio: the
+    /// real placements other than the correct one, and the decoy placements scored against
+    /// them.
+    pub fn add_placements(&mut self, wrong: u64, decoy: u64) {
+        self.wrong_placements += wrong;
+        self.decoy_placements += decoy;
+    }
+
+    /// Wrong real placements per decoy placement over the PSMs given to `add_placements`; 1
+    /// when there are none of either.
+    fn placement_ratio(&self) -> f64 {
+        if self.decoy_placements == 0 || self.wrong_placements == 0 {
+            1.0
+        } else {
+            self.wrong_placements as f64 / self.decoy_placements as f64
+        }
+    }
+
+    /// Adds the PSMs and placement counts of `other` to this calculator, to fit one FLR over
+    /// several runs.
+    pub fn absorb(&mut self, other: &FlrCalculator) {
+        self.real_scores.extend_from_slice(&other.real_scores);
+        self.decoy_scores.extend_from_slice(&other.decoy_scores);
+        self.max_delta_score = self.max_delta_score.max(other.max_delta_score);
+        self.wrong_placements += other.wrong_placements;
+        self.decoy_placements += other.decoy_placements;
     }
 
     pub fn add_psm(&mut self, delta_score: f64, is_decoy: bool) {
@@ -78,7 +110,7 @@ impl FlrCalculator {
         let cum_auc_f0 = compute_cumulative_auc_from_end(&tick_marks, &f0);
         let cum_auc_f1 = compute_cumulative_auc_from_end(&tick_marks, &f1);
 
-        let ratio = (n_decoy as f64) / (n_real as f64);
+        let ratio = (n_decoy as f64) / (n_real as f64) * self.placement_ratio();
         let mut global_fdr = Vec::with_capacity(n_real);
         let mut local_fdr = Vec::with_capacity(n_real);
 
@@ -299,5 +331,96 @@ fn perform_minorization(x: &[f64], fdr: &mut [f64], max_delta_score: f64) {
         if let Some(&j) = x_to_idx.get(&x[i].to_bits()) {
             fdr[i] = f[j];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FlrCalculator;
+
+    fn calculator() -> FlrCalculator {
+        let mut c = FlrCalculator::new(0.1);
+        for i in 0..400 {
+            let x = i as f64;
+            c.add_psm(0.5 + (x * 0.37) % 20.0, false);
+            if i % 5 == 0 {
+                c.add_psm(0.3 + (x * 0.53) % 8.0, true);
+            }
+        }
+        c
+    }
+
+    #[test]
+    fn equal_wrong_and_decoy_placements_leave_the_fit_unchanged() {
+        let mut plain = calculator();
+        plain.fit();
+        let mut counted = calculator();
+        counted.add_placements(30, 30);
+        counted.fit();
+        assert!(!plain.mapping.is_empty());
+        assert_eq!(plain.mapping, counted.mapping);
+    }
+
+    #[test]
+    fn more_wrong_than_decoy_placements_raise_the_fdr() {
+        let mut plain = calculator();
+        plain.fit();
+        let mut scaled = calculator();
+        scaled.add_placements(60, 30);
+        scaled.fit();
+        assert_eq!(plain.mapping.len(), scaled.mapping.len());
+        let mut raised = 0;
+        for (p, s) in plain.mapping.iter().zip(scaled.mapping.iter()) {
+            assert_eq!(p.0, s.0);
+            assert!(s.1 >= p.1 && s.2 >= p.2, "delta {}", p.0);
+            assert!(s.1 <= 1.0 && s.2 <= 1.0);
+            if s.1 > p.1 || s.2 > p.2 {
+                raised += 1;
+            }
+        }
+        assert!(raised > 0);
+    }
+
+    #[test]
+    fn absorbing_runs_fits_the_union_of_their_psms() {
+        let mut whole = calculator();
+        whole.add_placements(40, 20);
+        let mut a = FlrCalculator::new(0.1);
+        let mut b = FlrCalculator::new(0.1);
+        for (i, &s) in whole.real_scores.iter().enumerate() {
+            let half = if i % 2 == 0 { &mut a } else { &mut b };
+            half.add_psm(s, false);
+        }
+        for (i, &s) in whole.decoy_scores.iter().enumerate() {
+            let half = if i % 2 == 0 { &mut a } else { &mut b };
+            half.add_psm(s, true);
+        }
+        a.add_placements(25, 12);
+        b.add_placements(15, 8);
+        let mut pooled = FlrCalculator::new(0.1);
+        pooled.absorb(&a);
+        pooled.absorb(&b);
+        assert_eq!(pooled.real_scores.len(), whole.real_scores.len());
+        assert_eq!(pooled.decoy_scores.len(), whole.decoy_scores.len());
+        assert_eq!(pooled.max_delta_score, whole.max_delta_score);
+        let mut sorted_whole = whole.clone();
+        sorted_whole.real_scores.sort_by(|x, y| x.total_cmp(y));
+        sorted_whole.decoy_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.real_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.decoy_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.fit();
+        sorted_whole.fit();
+        assert!(!pooled.mapping.is_empty());
+        assert_eq!(pooled.mapping, sorted_whole.mapping);
+    }
+
+    #[test]
+    fn without_decoy_placements_the_ratio_is_not_scaled() {
+        let mut plain = calculator();
+        plain.fit();
+        let mut zero = calculator();
+        zero.add_placements(50, 0);
+        zero.fit();
+        assert_eq!(plain.mapping, zero.mapping);
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow::array::{
     new_null_array, Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array,
     Int32Array, Int64Array, Int8Array, LargeListArray, LargeStringArray, ListArray, StringArray,
-    StringViewArray, StructArray, UInt32Array, UInt64Array,
+    StringViewArray, StructArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::{cast, take};
@@ -54,6 +54,12 @@ pub(crate) fn i32_at_any(col: Option<&ArrayRef>, row: usize, default: i32) -> i3
         return a.value(row) as i32;
     }
     if let Some(a) = arr.as_any().downcast_ref::<Int8Array>() {
+        return a.value(row) as i32;
+    }
+    if let Some(a) = arr.as_any().downcast_ref::<UInt8Array>() {
+        return a.value(row) as i32;
+    }
+    if let Some(a) = arr.as_any().downcast_ref::<UInt16Array>() {
         return a.value(row) as i32;
     }
     if let Some(a) = arr.as_any().downcast_ref::<UInt32Array>() {

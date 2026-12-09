@@ -80,6 +80,24 @@ pub struct AdditionalScore {
     pub higher_better: Option<bool>,
 }
 
+/// One competing interpretation of a modification at one position, with the fields of the QPX
+/// `modification_candidates` struct: `position` is 1-based for residues (0 N-term, length + 1
+/// C-term), `probability` is P(modification at this position | identification), `assigned` is
+/// true where the peptidoform places it, and candidates sharing `alternative_group` exclude
+/// each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModificationCandidate {
+    pub position: i32,
+    pub amino_acid: Option<String>,
+    pub name: String,
+    pub accession: Option<String>,
+    pub mass_delta: Option<f64>,
+    pub probability: Option<f64>,
+    pub assigned: bool,
+    pub alternative_group: Option<i32>,
+    pub scores: Vec<AdditionalScore>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProteinEvidence {
     pub accession: String,

@@ -4,6 +4,7 @@ use crate::chemistry::{
     residue_internal_mass, residue_neutral_losses, ChemistryError, ModDb, Modification,
     NeutralLoss, PeptideSequence, PHOSPHO_MASS, PROTON_MASS, WATER_MASS,
 };
+use crate::ptm::PtmRule;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Peak {
@@ -336,6 +337,10 @@ fn with_site_mask<R>(len: usize, sites: &[usize], f: impl FnOnce(&[bool]) -> R) 
 }
 
 /// Precomputed per-residue masses and neutral losses for fast zero-alloc permutation scoring.
+///
+/// `phospho_masses` and `phospho_losses` hold, per residue, the mass shift and neutral losses
+/// the target modification adds when an isoform places it there; `site_loss_filter_mass` is the
+/// neutral loss (the whole modification) that PhosphoRS-style fragment lists leave out.
 #[derive(Debug, Clone)]
 pub struct PreparedBackbone {
     pub residues: Vec<u8>,
@@ -343,6 +348,7 @@ pub struct PreparedBackbone {
     pub base_res_losses: Vec<Vec<(&'static str, f64)>>,
     pub phospho_masses: Vec<f64>,
     pub phospho_losses: Vec<&'static [NeutralLoss]>,
+    pub site_loss_filter_mass: f64,
     pub nterm_mass: f64,
     pub cterm_mass: f64,
 }
@@ -395,6 +401,53 @@ impl PreparedBackbone {
             base_res_losses,
             phospho_masses,
             phospho_losses,
+            site_loss_filter_mass: PHOSPHO_MASS,
+            nterm_mass,
+            cterm_mass,
+        })
+    }
+
+    /// Backbone whose candidate residues carry the mass and losses of `rule` (and of its decoy
+    /// residue when `add_decoys`); terminal modifications of `base` stay in the b/y masses.
+    pub fn from_rule(
+        base: &PeptideSequence,
+        rule: &'static PtmRule,
+        add_decoys: bool,
+    ) -> Result<Self, ChemistryError> {
+        let (base_res_masses, flat_losses, loss_ends) =
+            collect_residue_masses_and_losses(base, true)?;
+        let len = base.len();
+        let mut base_res_losses = Vec::with_capacity(len);
+        let mut site_masses = Vec::with_capacity(len);
+        let mut site_losses: Vec<&'static [NeutralLoss]> = Vec::with_capacity(len);
+        for (idx, &aa) in base.residues.iter().enumerate() {
+            let start = if idx == 0 { 0 } else { loss_ends[idx - 1] };
+            base_res_losses.push(flat_losses[start..loss_ends[idx]].to_vec());
+            let site = match rule.target_site(aa) {
+                Some(chem) => Some(chem),
+                None if add_decoys => rule.decoy_site(aa),
+                None => None,
+            };
+            match site {
+                Some(chem) => {
+                    site_masses.push(chem.mass);
+                    site_losses.push(chem.losses.as_slice());
+                }
+                None => {
+                    site_masses.push(0.0);
+                    site_losses.push(&[]);
+                }
+            }
+        }
+        let nterm_mass = terminal_mass(base.nterm_mods.iter().chain(base.global_nterm_mods()))?;
+        let cterm_mass = terminal_mass(base.cterm_mods.iter().chain(base.global_cterm_mods()))?;
+        Ok(Self {
+            residues: base.residues.clone(),
+            base_res_masses,
+            base_res_losses,
+            phospho_masses: site_masses,
+            phospho_losses: site_losses,
+            site_loss_filter_mass: rule.mass(),
             nterm_mass,
             cterm_mass,
         })
@@ -483,7 +536,8 @@ impl PreparedBackbone {
                 }
                 if add_neutral_losses {
                     for (_, lm) in losses.iter() {
-                        if lm > 0.0 && (lm - PHOSPHO_MASS).abs() <= loss_filter_tol_da {
+                        if lm > 0.0 && (lm - self.site_loss_filter_mass).abs() <= loss_filter_tol_da
+                        {
                             continue;
                         }
                         let loss_mz = (acc - lm + zf * PROTON_MASS) / zf;
@@ -538,6 +592,7 @@ impl PreparedBackbone {
 #[allow(clippy::too_many_arguments)]
 fn emit_training_series(
     is_b: bool,
+    start_mass: f64,
     masses: &[f64],
     flat_losses: &[(&'static str, f64)],
     loss_ends: &[usize],
@@ -548,7 +603,7 @@ fn emit_training_series(
 ) {
     let len = masses.len();
     active.clear();
-    let mut acc = if is_b { 0.0 } else { WATER_MASS };
+    let mut acc = start_mass;
     for k in 1..len {
         let idx = if is_b { k - 1 } else { len - k };
         acc += masses[idx];
@@ -572,10 +627,14 @@ fn emit_training_series(
     }
 }
 
+/// Fragment ions of the LucXor model training. With `terminal_mods` the b ions carry the
+/// N-terminal modifications and the y ions the C-terminal ones; without it terminal
+/// modifications are ignored.
 pub fn fill_lucxor_training_ions(
     seq: &PeptideSequence,
     max_charge: i32,
     min_mz: f64,
+    terminal_mods: bool,
     theo_mz: &mut Vec<f64>,
     ion_types: &mut Vec<u8>,
 ) -> Result<(), ChemistryError> {
@@ -587,10 +646,19 @@ pub fn fill_lucxor_training_ions(
         return Ok(());
     }
     let (masses, flat_losses, loss_ends) = collect_residue_masses_and_losses(seq, true)?;
+    let (nterm_mass, cterm_mass) = if terminal_mods {
+        (
+            terminal_mass(seq.nterm_mods.iter().chain(seq.global_nterm_mods()))?,
+            terminal_mass(seq.cterm_mods.iter().chain(seq.global_cterm_mods()))?,
+        )
+    } else {
+        (0.0, 0.0)
+    };
     let mut active = LossSet::new();
 
     emit_training_series(
         false,
+        WATER_MASS + cterm_mass,
         &masses,
         &flat_losses,
         &loss_ends,
@@ -604,6 +672,7 @@ pub fn fill_lucxor_training_ions(
 
     emit_training_series(
         true,
+        nterm_mass,
         &masses,
         &flat_losses,
         &loss_ends,
@@ -694,12 +763,40 @@ mod tests {
     }
 
     #[test]
+    fn training_ions_carry_terminal_modifications_on_request() {
+        let plain = PeptideSequence::parse("PEPTIDEK").unwrap();
+        let labeled = PeptideSequence::parse("[+229.162932]-PEPTIDEK-[+0.984016]").unwrap();
+        let ions = |seq: &PeptideSequence, terminal_mods: bool| {
+            let mut theo_mz = Vec::new();
+            let mut ion_types = Vec::new();
+            fill_lucxor_training_ions(seq, 1, 0.0, terminal_mods, &mut theo_mz, &mut ion_types)
+                .unwrap();
+            (theo_mz, ion_types)
+        };
+        let (plain_mz, plain_types) = ions(&plain, true);
+        let (ignored_mz, _) = ions(&labeled, false);
+        assert_eq!(ignored_mz, plain_mz);
+
+        let (shifted_mz, shifted_types) = ions(&labeled, true);
+        assert_eq!(shifted_types, plain_types);
+        assert_eq!(shifted_mz.len(), plain_mz.len());
+        for ((&got, &base), &kind) in shifted_mz.iter().zip(&plain_mz).zip(&plain_types) {
+            let shift = if kind == b'b' { 229.162932 } else { 0.984016 };
+            assert!(
+                (got - base - shift).abs() < 1e-9,
+                "{kind}: got {got}, expected {}",
+                base + shift
+            );
+        }
+    }
+
+    #[test]
     fn test_fast_ion_generators_match_reference_spectrum() {
         let seq =
             PeptideSequence::from_openms("(Acetyl)AM(Oxidation)SY(Phospho)T(Phospho)K").unwrap();
         let mut theo_mz = Vec::new();
         let mut ion_types = Vec::new();
-        fill_lucxor_training_ions(&seq, 2, 150.0, &mut theo_mz, &mut ion_types).unwrap();
+        fill_lucxor_training_ions(&seq, 2, 150.0, false, &mut theo_mz, &mut ion_types).unwrap();
 
         let ref_ions = generate_theoretical_spectrum(
             &seq.without_terminal_mods(),
