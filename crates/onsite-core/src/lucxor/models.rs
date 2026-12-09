@@ -514,6 +514,12 @@ impl LucXorModel {
                     charge_models,
                 });
             }
+            if !config.pool_when_no_charge_model {
+                return Err(format!(
+                    "No charge states have sufficient usable PSMs with peaks for modeling (minimum {} per charge required)",
+                    config.min_num_psms_model
+                ));
+            }
             log::info!(
                 target: "lucxor",
                 "no charge state has {} usable training PSMs; fitting one model on all {} PSMs",
