@@ -18,7 +18,7 @@
 ## Key Features
 
 - **Three Localization Algorithms + Unified Merger:** AScore (`[cite:beausoleil2006_ascore]`), PhosphoRS (`[cite:taus2011_phosphors]`), LucXor/LuciPHOr2 CID & HCD (`[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`), and single-load `onsite all` merging.
-- **Unified Decoy-AA Global FLR:** Cross-tool phospho-alanine (pAla) global FLR (`onsite decoy-flr`, `[cite:ramsbottom2022_ptm_flr]`) for unbiased comparison across algorithms.
+- **Native LucXor FLR (recommended) and a decoy-AA supplement:** the FLR to report is the native LucXor FLR (`onsite lucxor` for phospho, `onsite localize --score lucxor` for PTM-table classes; see [Which FLR to use](#which-flr-to-use)). Cross-tool phospho-alanine (pAla) global FLR (`onsite decoy-flr`, `[cite:ramsbottom2022_ptm_flr]`) is kept as a supplement for putting the three algorithms on one decoy scale.
 - **Pure-Rust Multi-Format I/O:** Streaming parallel `mzML` decoding plus native read/write support for `idParquet`, OpenMS `idXML` 1.5, and PSI `mzIdentML` 1.1/1.2.
 - **PSI ProForma 2.0-Native IR:** Direct parsing and formatting of ProForma 2.0 peptidoforms (`[cite:leduc2022_proforma]`), UniMod/PSI-MOD ontologies, mass deltas, formulas, and OpenMS notation.
 - **Fast & Low Memory:** **14×–39× faster** single-threaded (up to **~50×** at 4 threads) and **9.6×–21.1× lower peak memory** than legacy Python/PyOpenMS `v0.0.6`, with deterministic multi-threaded execution via Rayon.
@@ -126,7 +126,7 @@ onsite lucxor -in spectra.mzML -id identifications.idparquet -out lucxor_out.idp
 onsite all -in spectra.mzML -id identifications.idparquet -out merged.idparquet \
     --fragment-method CID --fragment-mass-tolerance 0.05 --threads 4 --add-decoys
 
-# Cross-tool decoy-amino-acid (pAla) global FLR comparison
+# Supplement: cross-tool decoy-amino-acid (pAla) global FLR comparison (not the recommended FLR)
 onsite decoy-flr \
     --ascore ascore_out.idparquet \
     --phosphors phosphors_out.idparquet \
@@ -159,7 +159,7 @@ Global logging flags: `--quiet` / `-q` (warnings & errors only; `decoy-flr` stil
 | `--fragment-mass-tolerance` | `0.05` | Fragment mass tolerance |
 | `--fragment-mass-unit` | `Da` | Tolerance unit (`Da` or `ppm`) |
 | `--threads` | `1` | Parallel worker threads (`0` = all logical cores) |
-| `--add-decoys` | `false` | Add Alanine (`PhosphoDecoy`) candidate sites for pAla FLR |
+| `--add-decoys` | `false` | Add Alanine (`PhosphoDecoy`) candidate sites for the pAla decoy-residue estimate (supplement; not the recommended FLR) |
 | `--compute-all-scores` | `false` | Run AScore, PhosphoRS, and LucXor and merge results |
 
 #### `onsite lucxor`
@@ -199,7 +199,7 @@ Global logging flags: `--quiet` / `-q` (warnings & errors only; `decoy-flr` stil
 | `--fragment-mass-tolerance` | `0.05` | Fragment mass tolerance |
 | `--fragment-mass-unit` | `Da` | Tolerance unit (`Da` or `ppm`) |
 | `--threads` | `1` | Parallel worker threads (`0` = all logical cores) |
-| `--add-decoys` | `false` | Add each class's decoy residues as candidate sites (see below) |
+| `--add-decoys` | `false` | Add each class's decoy residues as candidate sites (see below; supplement, not the recommended FLR) |
 | `--add-neutral-losses` | `false` | Score neutral-loss fragment ions |
 | `--max-num-perm` | `0` | Skip peptides with more isoforms than this; `0` applies a cap of 1,000,000. Skipped localizations are counted in the summary |
 | `--score` | `phosphors` | `phosphors` or `lucxor` (see below) |
@@ -243,9 +243,13 @@ Localization tools assume identifications are already filtered at the PSM level 
 
 | Algorithm | Primary Score | Per-Site Confidence Metadata | Typical Cutoff | Native FLR? |
 |---|---|---|---|---|
-| **AScore** | Best site AScore (higher = better) | `AScore_site_scores`, `AScore_pep_score`, `AScore_1..N`, `ProForma` | AScore >= 13 (~99%) | No (use `decoy-flr`) |
-| **PhosphoRS** | Peptide binomial *P* (lower = better) | `PhosphoRS_site_probs` (0–100%), `PhosphoRS_site_delta` | prob >= 75% (or >= 99%) | No (use `decoy-flr`) |
+| **AScore** | Best site AScore (higher = better) | `AScore_site_scores`, `AScore_pep_score`, `AScore_1..N`, `ProForma` | AScore >= 13 (~99%) | No (supplement: `decoy-flr`) |
+| **PhosphoRS** | Peptide binomial *P* (lower = better) | `PhosphoRS_site_probs` (0–100%), `PhosphoRS_site_delta` | prob >= 75% (or >= 99%) | No (supplement: `decoy-flr`) |
 | **LucXor** | `Luciphor_delta_score` (higher = better) | `Luciphor_site_scores`, `Luciphor_local_flr`, `Luciphor_global_flr` | `Luciphor_local_flr` <= 0.05 | **Yes** |
+
+### Which FLR to use
+
+Report the native LucXor FLR: `onsite lucxor` for phospho, `onsite localize --score lucxor` for the classes of the PTM table. Its decoy placements are scored inside the localization step on the usual search (S, T, Y and oxidized M for phospho), and the FLR is fitted on the real and decoy delta scores (`[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`); no alanine phosphorylation is added to the search. On the synthetic phospho-Y peptides of PXD009449 (about 99 independent peptides, one dataset) the native FLR was conservative (estimated 1.59 %, observed 0.87 % at the end of its curve), whereas a search-level pAla FLR (`[cite:ramsbottom2022_ptm_flr]`, T/A estimate `[cite:camacho2023_ptm_evidence]`) had point estimates below the observed error (3.85 % estimated, 6.85 % observed at a nominal 5 % for the LucXor top site) and cost identifications (11.9 % fewer peptide sequences). With one dataset and wide intervals this is a recommendation for the data we measured, not a verdict on pAla elsewhere. `--add-decoys` and `onsite decoy-flr` stay available as a supplement for comparing tools on one decoy scale; they are not the recommended FLR. The two uses of "pAla" and the numbers are in [`docs/benchmarks/README.md`](docs/benchmarks/README.md#native-lucxor-flr-against-pala-phospho-y).
 
 `onsite lucxor` currently writes the delta score only inside `Luciphor_site_scores`: the score of the top site is the delta, so the delta is the largest value of that list. The score column of its idParquet output keeps the input score, because the idParquet writer does not update it.
 

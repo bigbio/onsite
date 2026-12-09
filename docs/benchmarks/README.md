@@ -7,6 +7,21 @@ descriptive: no algorithm had to pass a threshold, and nothing was tuned after t
 seen. The evaluation plan (datasets, PSM selection, truth, metrics, bins) was fixed before the
 first run; the deviations from it are listed under [Deviations](#deviations-from-the-plan).
 
+**Recommended FLR.** Use the native LucXor FLR: `onsite lucxor` for phospho and
+`onsite localize --score lucxor` for the classes of the PTM table, without phospho-alanine (pAla)
+decoys in the search or in the estimate. Both fit the FLR from the delta scores of real and decoy
+placements of the LucXor model `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`. On the
+synthetic phospho-Y peptides of PXD009449 (about 99 independent peptides, one dataset) the native
+FLR was conservative (estimated 1.59 %, observed 0.87 % at the end of its curve), while search-level
+pAla `[cite:ramsbottom2022_ptm_flr]` had an optimistic point estimate at a nominal 5 % (estimated 3.85 %,
+observed 6.85 % for the LucXor top site) and, because phosphorylation of alanine takes PSMs from the real
+sites, cost identifications (11.9 % fewer peptide sequences, 2.8 % fewer PSMs with a phosphorylated S, T
+or Y). The
+comparison is in [Native LucXor FLR against pAla](#native-lucxor-flr-against-pala-phospho-y); it is
+one dataset, with wide intervals, and not a verdict on pAla in other data. `--add-decoys` (decoy
+residues as extra candidate sites of the PhosphoRS-style scores) is kept as a supplement; it is not
+the recommended FLR.
+
 ## Algorithms
 
 | Name in this page | Command | Model |
@@ -63,6 +78,9 @@ unscored PSMs out.
 ## Protocol
 
 Release build of onsite 0.1.0 from this branch (Rust 1.99.1, `cargo build --release -p onsite-cli`).
+Every table, interval and figure on this page was recomputed from one rerun of all commands with that build
+(the outcome, score-tier, agreement, run-time and bootstrap tables); the FLR calibration tables and the
+pAla comparison were measured on the same code and carry their own source runs.
 Every command ran twice per run, with `--threads 1` (timings, primary outputs) and `--threads 4`
 (timings, and a per-PSM comparison with the one-thread output). Fragment tolerance 0.05 Da for
 every algorithm.
@@ -120,21 +138,21 @@ same denominator.
 | Phospho-Y | `phosphors` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
 | Phospho-Y | `lucxor` | 32,461 | 31,144 | 726 | 591 | 0 | 95.9 (95.4-97.5) | 95.7-97.6 | 97.7 | 95.9 (32,461) |
 | Phospho-Y | `localize` | 32,461 | 30,638 | 79 | 1,744 | 0 | 94.4 (93.4-97.0) | 94.4-94.7 | 99.7 | 94.4 (32,461) |
-| Phospho-Y | `localize --score lucxor` | 32,461 | 31,903 | 15 | 543 | 0 | 98.3 (98.2-98.5) | 98.2-98.6 | 99.95 | 98.3 (32,461) |
+| Phospho-Y | `localize --score lucxor` | 32,461 | 31,900 | 15 | 546 | 0 | 98.3 (98.2-98.5) | 98.2-98.6 | 99.95 | 98.3 (32,461) |
 | Acetyl-K | `localize` | 21,606 | 21,197 | 107 | 302 | 0 | 98.1 (97.5-99.1) | 97.8-98.3 | 99.5 | (2) |
-| Acetyl-K | `localize --score lucxor` | 21,606 | 20,084 | 11 | 1,511 | 0 | 93.0 (90.7-95.2) | 92.2-92.8 | 99.95 | (2) |
+| Acetyl-K | `localize --score lucxor` | 21,606 | 21,481 | 35 | 90 | 0 | 99.4 (99.0-99.4) | 99.3-99.5 | 99.8 | (2) |
 | Methyl-K | `localize` | 26,667 | 25,120 | 179 | 1,368 | 0 | 94.2 (89.1-96.4) | 93.5-94.6 | 99.3 | (0) |
-| Methyl-K | `localize --score lucxor` | 26,667 | 22,842 | 156 | 3,669 | 0 | 85.7 (82.4-87.0) | 83.4-87.9 | 99.3 | (0) |
+| Methyl-K | `localize --score lucxor` | 26,667 | 25,667 | 109 | 891 | 0 | 96.3 (91.5-99.1) | 95.7-97.1 | 99.6 | (0) |
 | GG-K | `localize` | 19,263 | 18,894 | 67 | 302 | 0 | 98.1 (98.0-98.3) | 98.1-98.3 | 99.6 | (0) |
-| GG-K | `localize --score lucxor` | 19,263 | 18,318 | 78 | 867 | 0 | 95.1 (94.7-95.6) | 94.4-95.1 | 99.6 | (0) |
+| GG-K | `localize --score lucxor` | 19,263 | 19,130 | 103 | 30 | 0 | 99.3 (99.2-99.5) | 99.3-99.4 | 99.5 | (0) |
 | Citrullination | `localize` | 22,348 | 21,301 | 397 | 650 | 0 | 95.3 (94.5-96.2) | 95.3-95.5 | 98.2 | 89.5 (7,240) |
-| Citrullination | `localize --score lucxor` | 22,348 | 20,164 | 1,277 | 776 | 131 | 90.2 (88.6-92.1) | 90.1-90.6 | 94.0 | 83.8 (7,240) |
+| Citrullination | `localize --score lucxor` | 22,348 | 20,641 | 1,258 | 388 | 61 | 92.4 (90.7-94.0) | 92.1-92.5 | 94.3 | 87.6 (7,240) |
 | GG-K, biological* | `localize` | 24,107 | 23,326 | 115 | 666 | 0 | 96.8 (96.5-97.1) | 96.6-96.9 | 99.5 | 93.6 (2,608) |
-| GG-K, biological* | `localize --score lucxor` | 24,107 | 23,506 | 60 | 536 | 5 | 97.5 (97.2-97.7) | 97.4-97.6 | 99.7 | 97.2 (2,608) |
+| GG-K, biological* | `localize --score lucxor` | 24,107 | 23,924 | 57 | 121 | 5 | 99.2 (99.1-99.4) | 99.2-99.2 | 99.8 | 98.0 (2,608) |
 | Methyl-K/R, biological* | `localize` | 31,903 | 29,721 | 571 | 1,611 | 0 | 93.2 (92.7-93.5) | 92.9-93.5 | 98.1 | 88.2 (7,295) |
-| Methyl-K/R, biological* | `localize --score lucxor` | 31,903 | 29,609 | 315 | 1,979 | 0 | 92.8 (92.4-93.2) | 92.7-92.9 | 98.9 | 91.8 (7,295) |
+| Methyl-K/R, biological* | `localize --score lucxor` | 31,903 | 31,624 | 87 | 192 | 0 | 99.1 (99.0-99.2) | 99.0-99.1 | 99.7 | 96.8 (7,295) |
 | Citrullination, biological* | `localize` | 577 | 508 | 14 | 55 | 0 | 88.0 (85.1-90.5) | 88.0-89.8 | 97.3 | 87.7 (563) |
-| Citrullination, biological* | `localize --score lucxor` | 577 | 340 | 0 | 3 | 234 | 58.9 (34.9-77.1) | 60.1-62.3 | 100 | 59.0 (563) |
+| Citrullination, biological* | `localize --score lucxor` | 577 | 484 | 2 | 3 | 88 | 83.9 (68.8-94.7) | 84.1-85.4 | 99.6 | 84.2 (563) |
 
 \* agreement with the search engines, not accuracy.
 
@@ -142,50 +160,40 @@ same denominator.
   `phosphors` give identical outcomes (same isoform model). `localize --score lucxor` has the
   fewest wrong calls (15) and the highest accuracy; `lucxor` has 726 wrong calls and 591 ties
   (LucXor delta 0).
-- On the synthetic K classes `localize --score lucxor` reports many more ties than `localize`
-  (acetyl-K 1,511 vs 302, methyl-K 3,669 vs 1,368) and about as many or fewer wrong calls; without
-  ties both are at 99.3-99.9 %. These ties are PSMs whose top site scores are equal or whose
-  LucXor delta score is 0. They sit mostly on PSMs whose last two residues are both candidates
-  (acetyl-K 81 %, GG-K 76 %, methyl-K 69 %, synthetic citrullination 60 % of the ties): there only
-  b(n-1) and y1 separate the two placements. The table above was measured when the LucXor scoring
-  of PTM-table classes omitted y1 (as `onsite lucxor` does) and ignored fragment ions below m/z
-  150, and the unmodified y1 of K (147.11) lies below that limit. `localize --score lucxor` now
-  scores y1 and uses a minimum m/z of 100. Rerun on the same inputs and seed, 1 and 4 threads
-  identical (correct / wrong / tie / not scored, accuracy):
+- On the synthetic K classes `localize --score lucxor` places more PSMs correctly than `localize`
+  (acetyl-K 21,481 vs 21,197 of 21,606, methyl-K 25,667 vs 25,120 of 26,667, GG-K 19,130 vs 18,894
+  of 19,263) with fewer ties (90 vs 302, 891 vs 1,368, 30 vs 302) and, on methyl-K and acetyl-K, a
+  similar number of wrong calls (109 vs 179, 35 vs 107); on GG-K it has more (103 vs 67). The same
+  holds for the biological K/R sets (GG-K 23,924 vs 23,326 correct, methyl-K/R 31,624 vs 29,721).
+  The ties that remain sit on PSMs whose last two residues are both candidates, where only b(n-1)
+  and y1 separate the two placements; `localize --score lucxor` scores y1 and ignores fragment ions
+  below m/z 100 (the unmodified y1 of K, 147.11, would otherwise be lost). Before these two changes
+  the same inputs gave the following results (correct / wrong / tie / not scored, accuracy;
+  earlier benchmark run, 1 and 4 threads identical in both):
 
-  | Class | Before | After |
+  | Class | Before | This page |
   |---|---|---|
   | Phospho-Y | 31,903 / 15 / 543 / 0, 98.28 % | 31,900 / 15 / 546 / 0, 98.27 % |
   | Acetyl-K | 20,084 / 11 / 1,511 / 0, 92.96 % | 21,481 / 35 / 90 / 0, 99.42 % |
   | Methyl-K | 22,842 / 156 / 3,669 / 0, 85.66 % | 25,667 / 109 / 891 / 0, 96.25 % |
   | GG-K | 18,318 / 78 / 867 / 0, 95.09 % | 19,130 / 103 / 30 / 0, 99.31 % |
-  | Citrullination | 20,226 / 1,282 / 779 / 61, 90.50 % | 20,641 / 1,258 / 388 / 61, 92.36 % |
+  | Citrullination | 20,164 / 1,277 / 776 / 131, 90.23 % | 20,641 / 1,258 / 388 / 61, 92.36 % |
   | GG-K, biological* | 23,506 / 60 / 536 / 5, 97.51 % | 23,924 / 57 / 121 / 5, 99.24 % |
   | Methyl-K/R, biological* | 29,609 / 315 / 1,979 / 0, 92.81 % | 31,624 / 87 / 192 / 0, 99.13 % |
-  | Citrullination, biological* | 485 / 0 / 4 / 88, 84.06 % | 484 / 2 / 3 / 88, 83.88 % |
+  | Citrullination, biological* | 340 / 0 / 3 / 234, 58.93 % | 484 / 2 / 3 / 88, 83.88 % |
 
   Adding y1 with the old limit of 150 instead helps methyl and citrullination but adds wrong calls
   on acetyl-K, GG-K and biological GG-K (for example acetyl-K 107 wrong), because only the
-  placement that carries the modification on the last residue has a y1 above 150. The intervals,
-  tiers and FLR tables on this page were not recomputed for this rerun.
-- Citrullination is the class where `localize --score lucxor` is worse than `localize` in wrong
-  calls, not only in ties: 1,277 vs 397 on the synthetic peptides, and 83.8 % vs 89.5 % on the
-  internal-hard subset.
+  placement that carries the modification on the last residue has a y1 above 150.
+- Citrullination is the class where `localize --score lucxor` places fewer PSMs correctly than
+  `localize` (20,641 vs 21,301 of 22,348, 92.4 % vs 95.3 %) and has more wrong calls (1,258 vs 397);
+  on the internal-hard subset it is at 87.6 % against 89.5 %.
 - `localize --score lucxor` leaves PSMs unscored when the LucXor model of a class cannot be fitted
-  in a run: fewer than 50 training PSMs in every charge state. This happened in 12 of the 68
-  synthetic citrullination runs (151 hard PSMs), 12 of the 22 biological citrullination runs
-  (234 hard PSMs, 41 % of the set) and 1 of the 17 GG-K runs (5 hard PSMs). The log names the
-  class and the reason; `localize` without `--score` scores these PSMs. The minimum applies per
-  charge state, and the table above was measured when a class with no charge state at the minimum
-  was skipped: in 6 of the 12 skipped biological citrullination runs the charge states together
-  had 50 or more training PSMs. `localize --score lucxor` now fits one model on all PSMs of the
-  class in that case (and with `--disable-split-by-charge` always). Rerun on the same inputs, 11
-  of the 68 synthetic and 6 of the 22 biological citrullination runs are still skipped (fewer than
-  50 training PSMs in total). Biological citrullination goes from 340 correct, 0 wrong, 3 ties,
-  234 not scored (58.9 %) to 485 correct, 0 wrong, 4 ties, 88 not scored (84.1 %); synthetic
-  citrullination from 20,164 / 1,277 / 776 / 131 (90.2 %) to 20,226 / 1,282 / 779 / 61 (90.5 %).
-  The other classes are unchanged. The intervals, tiers and FLR tables on this page were not
-  recomputed for this rerun.
+  in a run: fewer than 50 training PSMs in total (one model on all charge states of the class is
+  fitted when no single charge state reaches 50; `--disable-split-by-charge` always does so). This
+  happened in 11 of the 68 synthetic citrullination runs (61 hard PSMs), 6 of the 22 biological
+  citrullination runs (88 hard PSMs, 15 % of the set) and 1 of the 17 GG-K runs (5 hard PSMs). The log names the
+  class and the reason; `localize` without `--score` scores these PSMs.
 
 ### Accuracy by the algorithm's own score
 
@@ -206,18 +214,22 @@ tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
 - The `localize` probability does not separate above 0.5: most PSMs sit in [0.99, 1]
   (for example 30,645 of 32,461 phospho-Y PSMs). Rank and filter on the gap, not on the probability.
 - The local FLR of `localize --score lucxor` separates well where its FLR is honest (below): a
-  local FLR below 0.01 means 99.8-100 % correct on phospho-Y, the synthetic K classes and both
-  biological K/R sets. On synthetic citrullination it does not: 98.9 % below 0.01, but 82.8 % of
-  the 8,217 PSMs at a local FLR of 0.25 or more are also correct.
+  local FLR below 0.01 means 99.7-100 % correct on phospho-Y (99.99 %), acetyl-K (99.86 %), methyl-K
+  (100 %), GG-K (99.70 %) and both biological K/R sets (above 99.99 %). On synthetic
+  citrullination it does not: 98.9 % below 0.01, but 84.5 % of the 7,528 PSMs at a local FLR of 0.25
+  or more are also correct. The 13,956 acetyl-K PSMs at a local FLR of 0.25 or more (99.2 % correct)
+  belong to the two runs whose FLR could not be fitted.
 - The phospho command `lucxor` separates as well: its local FLR below 0.01 is 99.97 % correct
   (22,420 PSMs) and at 0.25 or more 4.7 % (676 PSMs); by LucXor delta, the lowest
   third (delta below 7.6) is 87.9 % correct, the middle third (7.6-25.1) 99.95 % and the top third
   100 %.
 - On biological citrullination every scored PSM has a global FLR of 1.0 (489 PSMs), so no FLR
   threshold passes any of them. The cause is decoy starvation, not the number of training
-  PSMs: a run and class with fewer than 2 decoy PSMs gets no FLR fit, and all 22 runs of this set
-  are in that case (4 decoy PSMs in the whole set). The same holds for 22 of the 68 synthetic
-  citrullination runs.
+  PSMs: a run and class with fewer than 2 decoy PSMs gets no FLR fit, and 16 of the 22 runs of this
+  set are scored but in that case (4 decoy PSMs in the whole set); the other 6 are skipped. On
+  synthetic citrullination 11 of the 68 runs are starved in the same way and 11 are skipped. Giving
+  the runs of a class to one call fits the FLR of a starved run on all runs together (see
+  [Pooling](#pooling-the-flr-statistics-over-runs)).
 
 ### Is the LucXor-model FLR honest?
 
@@ -237,8 +249,10 @@ fit (a PSM with n candidate sites has n - 1 wrong placements; this is the T/A sc
 estimate with the correct site removed from T). A PSM whose peptide has no `A` has no decoy
 placement and counts as real, but its wrong placements enter the scaling and its FLR is looked up
 from its delta score like any other PSM. Runs with fewer than 2 decoy PSMs of a class get FLR 1.0
-for every PSM, so on synthetic citrullination 22 of 68 runs, on acetyl-K 2 of 3 runs and on
-biological citrullination all 22 runs pass no PSM at any threshold.
+for every PSM when they are given to a call on their own, so on synthetic citrullination 22 of 68
+runs (11 starved, 11 skipped), on acetyl-K 2 of 3 runs and on biological citrullination all 22
+runs (16 starved, 6 skipped) pass no PSM at any threshold; the table below is from such per-run
+calls.
 
 "Before" below is the plain decoy-to-real ratio, "after" the scaled ratio; localization is
 identical in both, and both columns come from one build of the same hard sets (1 and 4 threads give
@@ -287,7 +301,7 @@ ranked by the all-placement delta: [`data/flr_calibration.tsv`](data/flr_calibra
   global FLR 0.05 or below the observed error (after scaling) is 4.93 % without `A` and 5.22 % with `A` for synthetic citrullination, 0.35 and 0.53 % for
   GG-K, 0.35 and 0.40 % for methyl-K, 0.07 and 0.19 % for acetyl-K, 0.03 and 0.05 % for phospho-Y.
 
-Supplement: decoy-residue FLR of the `localize` probability (`--add-decoys`, decoy residue A,
+Supplement, not a recommended FLR: decoy-residue FLR of the `localize` probability (`--add-decoys`, decoy residue A,
 estimate = decoy-to-target ratio of top sites scaled by the candidate-residue ratio) at
 probability >= 0.75:
 
@@ -304,7 +318,9 @@ probability >= 0.75:
 
 This estimate is too low for synthetic phospho-Y, acetyl-K and GG-K and too high for methyl,
 citrullination and biological GG-K: with alanine as decoy residue it is not calibrated for these
-classes.
+classes. `--add-decoys` is therefore kept as a supplement for comparing tools on one decoy scale
+(see [Native LucXor FLR against pAla](#native-lucxor-flr-against-pala-phospho-y)), and the FLR
+to report is the native LucXor FLR above.
 
 ### Pooling the FLR statistics over runs
 
@@ -339,7 +355,8 @@ the run being scored, so this is the in-sample effect; the held-out evaluation f
 
 The runs counted are those with hard PSMs that have a reference site. Phospho-Y and methyl-K have no starved run, so pooling
 does not touch them. Acetyl-K and GG-K have one or two starved runs, and pooling adds their PSMs to
-the passing set at an observed error that stays below 0.5 %. On synthetic citrullination the
+the passing set at an observed error that stays below 0.5 %. The pooled fit of acetyl-K rests on 3
+decoy PSMs and that of biological citrullination on 4, so those FLRs are coarse. On synthetic citrullination the
 passing set grows by 22-36 % and the estimate moves from below the observed interval towards the
 observed error (0.05: 4.27 against 5.10 before, 3.39 against 3.94 after). The biological
 citrullination set, where no run had an FLR, now has one for 486 of its 489 scored PSMs; its
@@ -424,15 +441,104 @@ error use a constant fitted on this one dataset, the constant has no derivation,
 PSM selection, and the yield at equal true FLR does not change. A larger and independent set of
 synthetic phospho peptides would be needed to fit such a constant.
 
+### Native LucXor FLR against pAla (phospho-Y)
+
+The page uses two different things under the name "pAla", and every row below says which one it is.
+
+- **Search-level pAla** (Ramsbottom et al., J. Proteome Res. 2022, 21:1603 `[cite:ramsbottom2022_ptm_flr]`):
+  the database search allows phosphorylation of alanine as an additional variable modification, so
+  a PSM whose reported site is an alanine is a decoy by construction; the FLR is estimated from
+  the share of such PSMs with the T/A estimator (Camacho et al., J. Proteome Res. 2023, 22:1828
+  `[cite:camacho2023_ptm_evidence]`). The alanine candidates take PSMs from the real sites, so it
+  changes the identifications.
+- **Localization-time alanine decoys**: the search is the usual one (S, T, Y and oxidized M); the
+  localization step adds alanine (for LucXor: every residue that is not a target residue) as decoy
+  placements after the search. `--add-decoys` does this for the PhosphoRS-style scores, and the
+  LucXor model always does it for its own decoy placements; the native LucXor FLR
+  `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]` is the FLR fitted on the delta
+  scores of those placements (kernel density of real and decoy delta scores), not the T/A estimate.
+
+Data: the synthetic phospho-Y pool of PXD009449 (the pool of the previous section, two runs, PSMs
+with at least two candidate sites), searched twice: with S, T, Y and oxidized M (S1) and with
+phosphorylation of alanine added (S2). `onsite lucxor` scored both searches; the reference site is
+the site most frequently reported by the search engines other than onsite. Estimated and observed
+error are as above; the passing set is the PSMs whose nominal FLR is at most the threshold
+(`onsite lucxor` writes a global FLR; for search-level pAla it is the T/A estimate). Intervals are
+95 % cluster bootstraps over peptide sequences (1,000 resamples, seed 7;
+[`data/pala.tsv`](data/pala.tsv)); correct sites at equal true FLR rank the PSMs by the score,
+drop the decoy claims and count the correct sites among the PSMs at which the true FLR is at most the
+threshold. "Claim" is what counts as the reported site of a PSM.
+
+| Row | FLR | Variant | Nominal FLR | Passing | Estimated % | Observed % | Correct sites at equal true FLR |
+|---|---|---|---|---:|---|---|---|
+| 1 | native LucXor FLR (`onsite lucxor`, S1) | localization-time decoy placements; no alanine in the search | 0.01 | 28,585 | 0.30 (0.21-0.39) | 0.09 (0.04-0.17) | 34,682 (28,936-40,585) |
+| 2 | native LucXor FLR | same | 0.05 and 0.10 | 34,966 | 1.59 (1.12-2.08) | 0.87 (0.45-1.38) | 35,118 (29,797-41,992) at 0.05; 36,851 (30,888-43,299) at 0.10 |
+| 3 | pAla, claim = top site of the tool (S2) | search-level pAla, T/A | 0.01 | 34,926 | 0.51 (0.10-1.00) | 1.92 (0.77-7.72) | 34,024 (28,043-39,902) |
+| 4 | pAla, claim = top site of the tool | search-level pAla, T/A | 0.05 | 38,955 | 3.85 (0.23-5.00) | 6.85 (1.61-9.87) | 34,257 (28,911-41,762) |
+| 5 | pAla, claim = top site of the tool | search-level pAla, T/A | 0.10 | 38,955 | 3.85 (0.58-9.40) | 6.85 (4.28-10.44) | 36,285 (30,384-42,577) |
+| 6 | pAla, claim = site assigned by the search (S2) | search-level pAla, T/A | 0.01 | 34,349 | 0.14 (0.05-1.00) | 0.61 (0.26-4.52) | 34,138 (28,335-40,070) |
+| 7 | pAla, claim = site assigned by the search | search-level pAla, T/A | 0.05 | 38,988 | 3.61 (1.67-5.00) | 4.80 (3.17-6.80) | 37,118 (31,079-43,218) |
+| 8 | pAla, claim = site assigned by the search | search-level pAla, T/A | 0.10 | 38,988 | 3.61 (1.67-6.35) | 4.80 (3.23-6.95) | 37,118 (31,510-43,299) |
+| 9 | comparator: S1, claim = site assigned by the search, ranked by the LucXor score | no FLR estimate | 0.01 / 0.05 / 0.10 | - | - | - | 35,166 (29,119-41,093) / 37,730 (31,569-44,019) / 37,748 (32,098-44,050) |
+
+Rows 1-2 are native LucXor FLR, localization-time. Rows 3-8 are search-level pAla. Row 9 is not an
+FLR: it is the same S1 search ranked by the LucXor score with the same claim definition as rows
+6-8, so that the yield of rows 6-8 has a counterpart with the same claim. The yield of the
+search-level pAla rows is not comparable with rows 1-2: rows 6-8 count the site assigned by the
+search, rows 1-5 the top site of the tool, and the two claims are defined differently. Compare
+rows 3-5 with rows 1-2, and rows 6-8 with row 9.
+
+Paired differences in correct sites at equal true FLR (cluster bootstrap, seeds 7, 11, 13;
+[`data/palapaired.tsv`](data/palapaired.tsv)):
+
+| Comparison | Nominal FLR | Difference (95 %) |
+|---|---|---|
+| rows 3-5 minus rows 1-2 (same claim) | 0.01 | -658 (-1,464 to -37), negative in all three seeds |
+| rows 3-5 minus rows 1-2 | 0.05 | -861 (-1,591 to +634), includes 0 |
+| rows 3-5 minus rows 1-2 | 0.10 | -566 (-1,344 to +29), includes 0 |
+| rows 6-8 minus row 9 (same claim) | 0.01 | -1,028 (-1,813 to +193), includes 0 |
+| rows 6-8 minus row 9 | 0.05 | -612 (-1,045 to -80), negative in all three seeds |
+| rows 6-8 minus row 9 | 0.10 | -630 (-1,066 to -237), negative in all three seeds |
+
+Identification cost of the alanine candidates (same run set, HCD spectra, [`data/palacost.tsv`](data/palacost.tsv)):
+S2 reports 63,852 PSMs with one phosphorylated S, T or Y against 65,666 in S1 (-2.8 %), 370 peptide
+sequences against 420 (-11.9 %), and 1,058 PSMs (1.6 %) with the phosphorylation on alanine.
+
+What this does and does not show:
+
+- The native LucXor FLR is conservative on this set: the estimate is above the observed error at
+  every threshold and the intervals of the gap exclude 0.
+- The search-level pAla estimate is below the observed error at every threshold (0.51 against 1.92,
+  3.85 against 6.85, 0.14 against 0.61, 3.61 against 4.80). With this sample the 95 % interval of
+  observed minus estimated includes 0 in every row except row 6 (+0.08 to +3.52 percentage points,
+  [`data/pala.tsv`](data/pala.tsv)), so calibration cannot be rejected for `onsite lucxor` itself,
+  but every point estimate is optimistic. With the same search, AScore has an observed error of
+  14.6 % (9.3-19.8 %) against an estimate of 4.5 % at a nominal 5 %, and PhosphoRS 17.0 % (2.7-22.2 %)
+  against 7.6 % at a nominal 10 %; the AScore interval excludes the estimate, the PhosphoRS interval
+  is too wide to say.
+- At equal true FLR the search-level pAla yield is not higher: the paired differences are negative
+  or include 0, with the same claim definition as the comparison row.
+- Localization-time alanine decoys with the T/A scaling on `localize --score lucxor` for phospho-Y
+  (benchmark hard set, 31,915 PSMs, [`data/flr_calibration.tsv`](data/flr_calibration.tsv)): estimated
+  0.02 %, observed 0.05 % (0.00-0.06 %), inside. For `onsite lucxor` the same estimate ranks all
+  32,461 PSMs at the same level and passes all of them at every threshold, so it carries no
+  information there.
+- This is one dataset of synthetic peptides, about 99 independent peptides (the cluster bootstrap
+  resamples 99 sequence clusters), so the intervals are wide, several cells depend on the bootstrap
+  seed, and nothing here is a verdict on pAla in other data or on the paper's own analysis. The
+  yield of the native FLR in rows 1-2 is ranked by the global FLR with ties broken by the local
+  FLR; the section above on the recalibration breaks the remaining ties by the search score and gets
+  35,556 correct sites at 0.05, inside the interval of row 2.
+
 ### Agreement between algorithms (phospho-Y)
 
 ![Pairwise agreement on phospho-Y](img/agreement.png)
 
 Hard PSMs scored by both algorithms with no tie in either. `ascore`, `phosphors`, `localize` and
 `localize --score lucxor` agree with each other on 99.5-100 % of these PSMs; `lucxor` agrees with
-the others on 97.0-97.3 %. For the other classes, `localize` and `localize --score lucxor` agree on
-99.1-99.9 % of PSMs for the synthetic K classes, 97.8-99.4 % for the biological K/R sets and
-94.7 % (93.6-95.8 %) for synthetic citrullination ([`data/agreement.tsv`](data/agreement.tsv)).
+the others on 96.9-97.3 %. For the other classes, `localize` and `localize --score lucxor` agree on
+99.2-99.7 % of PSMs for the synthetic K classes, 98.1-99.4 % for the biological K/R sets and
+94.8 % (93.6-95.9 %) for synthetic citrullination ([`data/agreement.tsv`](data/agreement.tsv)).
 
 ### Run time and memory
 
@@ -440,24 +546,24 @@ the others on 97.0-97.3 %. For the other classes, `localize` and `localize --sco
 
 | Class | Runs | PSMs | `localize` s/1,000 PSMs, 1 thread | 4 threads | `--score lucxor` 1 thread | 4 threads | Peak memory (MB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Phospho-Y | 2 | 40,833 | 0.13 | 0.07 | 1.90 | 0.53 | 697 |
-| Acetyl-K | 3 | 35,377 | 0.16 | 0.09 | 1.91 | 0.54 | 634 |
-| Methyl-K | 3 | 26,903 | 0.22 | 0.13 | 2.29 | 0.66 | 567 |
-| GG-K | 3 | 32,738 | 0.18 | 0.10 | 2.33 | 0.67 | 643 |
-| Citrullination | 68 | 40,778 | 2.65 | 1.49 | 7.22 | 2.70 | 562 |
-| GG-K, biological | 17 | 44,665 | 0.15 | 0.10 | 2.33 | 0.67 | 163 |
-| Methyl-K/R, biological | 30 | 38,524 | 0.56 | 0.32 | 5.00 | 1.47 | 193 |
-| Citrullination, biological | 22 | 6,404 | 2.43 | 1.34 | 3.91 | 1.73 | 209 |
+| Phospho-Y | 2 | 40,833 | 0.13 | 0.07 | 1.98 | 0.55 | 672 |
+| Acetyl-K | 3 | 35,377 | 0.16 | 0.10 | 1.94 | 0.56 | 602 |
+| Methyl-K | 3 | 26,903 | 0.22 | 0.13 | 2.38 | 0.68 | 546 |
+| GG-K | 3 | 32,738 | 0.19 | 0.11 | 2.39 | 0.68 | 622 |
+| Citrullination | 68 | 40,778 | 2.63 | 1.55 | 7.27 | 2.83 | 559 |
+| GG-K, biological | 17 | 44,665 | 0.15 | 0.11 | 2.42 | 0.70 | 159 |
+| Methyl-K/R, biological | 30 | 38,524 | 0.56 | 0.36 | 5.10 | 1.57 | 187 |
+| Citrullination, biological | 22 | 6,404 | 2.45 | 1.41 | 4.54 | 1.96 | 208 |
 
 Wall time includes reading the mzML; peak memory is the largest resident set size of one run.
 For comparison on phospho-Y: `ascore` 0.11 / 0.06, `phosphors` 0.13 / 0.06 and `lucxor`
-1.87 / 0.50 s per 1,000 PSMs (1 / 4 threads).
+1.86 / 0.51 s per 1,000 PSMs (1 / 4 threads).
 
 - `--score lucxor` takes 9-16 times the wall time of `localize` with one thread when runs are
   large (phospho-Y, the K classes, methyl). Four threads cut its time by a factor of 2.3-3.6.
 - The citrullination sets have few PSMs per run (about 300-600), so reading the mzML dominates
-  `localize` there: its scoring time is 0.01-0.03 s per 1,000 PSMs, in the range of the other
-  sets (0.02-0.05 s).
+  `localize` there: its scoring time is 0.008-0.035 s per 1,000 PSMs, in the range of the other
+  sets (0.018-0.050 s).
 
 ### Determinism
 
@@ -472,14 +578,14 @@ compared. Phospho LucXor output with four threads is also pinned byte for byte b
 
 | Class | `localize` | `localize --score lucxor` |
 |---|---|---|
-| Phospho (measured on Y) | gap >= 20 dB (98.9-100 % correct on phospho-Y) | local FLR < 0.01 (99.96 %); global FLR estimate honest |
-| Acetyl-K, GG-K | gap >= 40 dB (99.8-100 %); 20-40 dB is 95.6-97.1 % | local FLR < 0.01 (99.8-100 %); global FLR estimate low by a factor 3-5, observed error below 0.3 % |
+| Phospho (measured on Y) | gap >= 20 dB (98.9-100 % correct on phospho-Y) | local FLR < 0.01 (99.99 %); global FLR estimate conservative (0.14 % estimated, 0.04 % observed) |
+| Acetyl-K, GG-K | gap >= 40 dB (99.8-100 %); 20-40 dB is 95.6-97.1 % | local FLR < 0.01 (99.7-99.9 %); global FLR estimate below the observed error (0.00 and 0.02 % against 0.14 and 0.46 %), both observed errors below 0.5 % |
 | Methyl-K, methyl-K/R | gap >= 40 dB (99.3-100 %) | local FLR < 0.01 (100 %); global FLR estimate honest |
-| Citrullination | gap >= 80 dB (99.4-99.9 % on synthetic peptides, 99.0-100 % agreement on the biological set) | do not use its FLR: 2.9 % observed error at a global FLR of 0.01 and 6.4 % at 0.05; runs with fewer than 2 decoy PSMs get FLR 1.0 and runs with few training PSMs no score |
+| Citrullination | gap >= 80 dB (99.4-99.9 % on synthetic peptides, 99.0-100 % agreement on the biological set) | do not use its FLR: observed error 2.4 % at a global FLR of 0.01 and 5.1 % at 0.05 against estimates of 0.75 and 4.27 %; runs with fewer than 2 decoy PSMs get FLR 1.0 when alone (several runs in one call pool them) and runs with few training PSMs no score |
 
-In short: filter `localize` output on the `onsite_site_delta` gap. Use the local FLR of
-`localize --score lucxor` only for the classes where the table above shows it calibrated
-(phospho-Y, acetyl-K, methyl, GG-K), not for citrullination.
+In short: filter `localize` output on the `onsite_site_delta` gap, or report the native LucXor FLR
+of `localize --score lucxor` for the classes where the table above shows it calibrated or
+conservative (phospho-Y, acetyl-K, methyl, GG-K), not for citrullination.
 
 Other notes:
 
@@ -487,9 +593,10 @@ Other notes:
   and `phosphors` exit successfully but score nothing (the peptidoforms are unchanged), and
   `lucxor` stops with "Insufficient high-scoring PSMs for model training". Use `localize` for
   every other class.
-- `localize --score lucxor` reports more ties than `localize`; on the synthetic K classes
-  `localize` places more PSMs correctly (for example methyl-K 25,120 vs 22,842 of 26,667). If a
-  site per PSM matters more than an FLR, use `localize` and filter on the gap.
+- On citrullination `localize --score lucxor` places fewer PSMs correctly than `localize`
+  (20,641 vs 21,301 of 22,348); on the synthetic K classes it places more (for example methyl-K
+  25,667 vs 25,120 of 26,667). If a site per PSM matters more than an FLR for citrullination, use
+  `localize` and filter on the gap.
 - The thresholds above come from these datasets: HCD spectra with Orbitrap readout, 0.05 Da
   fragment tolerance. Check them on data of your own instrument and class before relying on them.
 
@@ -533,7 +640,7 @@ Other notes:
 - [`data/`](data/): `counts.tsv` (PSMs per class), `coverage_top1.tsv` (outcomes),
   `tiers.tsv` (accuracy by score bin), `flr_honesty.tsv` (FLR estimate vs observed error; for the
   supplement rows `threshold` is the probability and `estimated_flr` the decoy-residue estimate),
-  `agreement.tsv`, `cost.tsv`, `pooling.tsv` and `heldout.tsv` (FLR pooled over runs, in-sample and held-out), `recalibration.tsv` and `recalyield.tsv` (phospho `lucxor` FLR recalibration), `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
+  `agreement.tsv`, `cost.tsv`, `pooling.tsv` and `heldout.tsv` (FLR pooled over runs, in-sample and held-out), `recalibration.tsv` and `recalyield.tsv` (phospho `lucxor` FLR recalibration), `pala.tsv` and `palapaired.tsv` (native LucXor FLR against pAla), `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
   accuracy definition above), `determinism.tsv` (PSMs with the same result with 1 and 4 threads).
 - [`plots.py`](plots.py): `python3 plots.py` writes the figures in [`img/`](img/) (PNG at 200 dpi
   and SVG; needs matplotlib and numpy).

@@ -1,0 +1,13 @@
+variant	definition	nominal_flr	passing	passing_lo	passing_hi	estimated	estimated_lo	estimated_hi	observed	observed_lo	observed_hi	correct_at_true_flr	correct_lo	correct_hi	observed_minus_estimated_lo_pp	observed_minus_estimated_hi_pp
+native LucXor FLR	localization-time decoy placements; search without A (STY and M)	0.01	28585.0	23397.0	34085.0	0.3	0.21	0.39	0.09	0.04	0.17	34682.0	28936.0	40585.0	-0.31	-0.12
+pAla, claim = tool top site	search-level pAla; T/A estimator	0.01	34926.0	29127.0	43400.0	0.51	0.1	1.0	1.92	0.77	7.72	34024.0	28043.0	39902.0	-0.21	6.94
+pAla, claim = search-assigned site	search-level pAla; T/A estimator	0.01	34349.0	29146.0	43160.0	0.14	0.05	1.0	0.61	0.26	4.52	34138.0	28335.0	40070.0	0.08	3.52
+native LucXor FLR	localization-time decoy placements; search without A (STY and M)	0.05	34966.0	29208.0	40885.0	1.59	1.12	2.08	0.87	0.45	1.38	35118.0	29797.0	41992.0	-1.2	-0.31
+pAla, claim = tool top site	search-level pAla; T/A estimator	0.05	38955.0	31240.0	45214.0	3.85	0.23	5.0	6.85	1.61	9.87	34257.0	28911.0	41762.0	-0.61	7.94
+pAla, claim = search-assigned site	search-level pAla; T/A estimator	0.05	38988.0	33224.0	45284.0	3.61	1.67	5.0	4.8	3.17	6.8	37118.0	31079.0	43218.0	-1.31	3.91
+native LucXor FLR	localization-time decoy placements; search without A (STY and M)	0.1	34966.0	29208.0	40885.0	1.59	1.12	2.08	0.87	0.45	1.38	36851.0	30888.0	43299.0	-1.2	-0.31
+pAla, claim = tool top site	search-level pAla; T/A estimator	0.1	38955.0	33201.0	45367.0	3.85	0.58	9.4	6.85	4.28	10.44	36285.0	30384.0	42577.0	-2.66	7.94
+pAla, claim = search-assigned site	search-level pAla; T/A estimator	0.1	38988.0	33348.0	45319.0	3.61	1.67	6.35	4.8	3.23	6.95	37118.0	31510.0	43299.0	-1.68	3.91
+comparator: search STY and M, search-assigned site, ranked by LucXor score	no FLR estimate; ranking by LucXor score	0.01										35166.0	29119.0	41093.0		
+comparator: search STY and M, search-assigned site, ranked by LucXor score	no FLR estimate; ranking by LucXor score	0.05										37730.0	31569.0	44019.0		
+comparator: search STY and M, search-assigned site, ranked by LucXor score	no FLR estimate; ranking by LucXor score	0.1										37748.0	32098.0	44050.0		

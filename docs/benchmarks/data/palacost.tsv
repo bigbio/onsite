@@ -1,0 +1,3 @@
+set	search	psms	peptides	psms_phospho_sty	psms_phospho_on_A
+phospho-Y pool, HCD spectra, both runs	S, T, Y, oxidized M (S1)	65903	420	65666	0
+phospho-Y pool, HCD spectra, both runs	with phosphorylation of alanine (S2)	65111	370	63852	1058
