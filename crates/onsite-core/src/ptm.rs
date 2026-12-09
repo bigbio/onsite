@@ -18,6 +18,7 @@ use thiserror::Error;
 use crate::chemistry::{formula_mono_mass, ModDb, ModEntry, NeutralLoss, PROTON_MASS};
 use crate::proforma::{CvNamespace, ModKind, Modification};
 
+/// The bundled PTM table (`data/ptms.tsv`), used when no `--ptm-table` is given.
 const EMBEDDED_TABLE: &str = include_str!("../data/ptms.tsv");
 
 /// Column names of the PTM table, in order.
@@ -33,6 +34,7 @@ pub const PTM_TABLE_COLUMNS: [&str; 6] = [
 /// Activation names accepted in the `labile` column (compared case-insensitively).
 pub const ACTIVATIONS: [&str; 4] = ["HCD", "CID", "ETD", "EThcD"];
 
+/// [`EMBEDDED_TABLE`] parsed once on first use; the error text is kept so every caller sees it.
 static EMBEDDED: OnceLock<Result<PtmTable, String>> = OnceLock::new();
 
 #[derive(Debug, Error)]

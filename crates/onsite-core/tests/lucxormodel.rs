@@ -98,6 +98,7 @@ fn build(psms: &[Psm], min: usize, disable_split: bool) -> Result<LucXorModel, S
         fragment_mass_tolerance: 0.05,
         min_num_psms_model: min,
         disable_split_by_charge: disable_split,
+        pool_when_no_charge_model: true,
         ..Default::default()
     };
     LucXorModel::build(&samples, &config)
@@ -135,6 +136,28 @@ fn one_pooled_model_when_no_charge_state_has_enough_psms() {
     for charge in 2..=4 {
         assert!(model.get_charge_model(charge).is_some());
     }
+}
+
+#[test]
+fn without_pooling_no_charge_model_is_an_error() {
+    let data = psms(&[(2, 20), (3, 20), (4, 20)]);
+    let samples: Vec<TrainingSample<'_>> = data
+        .iter()
+        .map(|p| TrainingSample {
+            sequence: &p.sequence,
+            charge: p.charge,
+            spectrum: &p.spectrum,
+            terminal_mods: false,
+        })
+        .collect();
+    let config = LucXorConfig {
+        fragment_method: FragmentMethod::Hcd,
+        fragment_mass_tolerance: 0.05,
+        min_num_psms_model: 50,
+        ..Default::default()
+    };
+    let err = LucXorModel::build(&samples, &config).err().unwrap();
+    assert!(err.contains("No charge states have sufficient"), "{err}");
 }
 
 #[test]
