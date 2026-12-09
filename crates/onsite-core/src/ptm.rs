@@ -76,6 +76,9 @@ pub struct PtmRule {
     pub labile_under: Vec<String>,
     pub diagnostic_formulas: Vec<String>,
     pub diagnostic_mz: Vec<f64>,
+    /// Masses of the other rules of the table that share a target residue with this one. A mass
+    /// delta that is as close to one of them as to this rule names neither (see [`Self::matches`]).
+    pub neighbour_masses: Vec<f64>,
 }
 
 impl PtmRule {
@@ -136,14 +139,19 @@ impl PtmRule {
     /// True when `m` is this modification: same Unimod accession or name, or, for a mass delta,
     /// the same mass within the precision the delta is written with. A mass delta resolves to the
     /// first Unimod entry of that mass, so `K[+72.021129]` names Carboxyethyl and still matches the
-    /// lactyl rule (same composition).
+    /// lactyl rule (same composition). A mass delta that also lies within that precision of another
+    /// rule on a shared residue matches neither rule: `K[+42.0]` could be acetyl or trimethyl.
     pub fn matches(&self, m: &Modification) -> bool {
         if m.is_info_only() {
             return false;
         }
         if let ModKind::MassDelta { mass, raw, .. } = &m.kind {
-            if (mass - self.mass()).abs() <= numeric_mass_tolerance(raw) {
-                return true;
+            let tol = numeric_mass_tolerance(raw);
+            if (mass - self.mass()).abs() <= tol {
+                return !self
+                    .neighbour_masses
+                    .iter()
+                    .any(|other| (mass - other).abs() <= tol);
             }
         }
         if let Some(acc) = m.unimod_accession() {
@@ -212,6 +220,22 @@ impl PtmTable {
                 });
             }
             rules.push(rule);
+        }
+        let neighbours: Vec<Vec<f64>> = rules
+            .iter()
+            .map(|r| {
+                rules
+                    .iter()
+                    .filter(|o| {
+                        o.unimod != r.unimod
+                            && o.sites.iter().any(|s| r.is_target_residue(s.residue))
+                    })
+                    .map(PtmRule::mass)
+                    .collect()
+            })
+            .collect();
+        for (rule, masses) in rules.iter_mut().zip(neighbours) {
+            rule.neighbour_masses = masses;
         }
         Ok(Self { rules })
     }
@@ -361,6 +385,7 @@ fn parse_row(line: &str) -> Result<PtmRule, String> {
         labile_under,
         diagnostic_formulas,
         diagnostic_mz,
+        neighbour_masses: Vec::new(),
     })
 }
 
@@ -419,6 +444,27 @@ mod tests {
         assert!(lactyl.matches(&coarse.residue_mods[2][0]));
         let other = Peptidoform::parse("AGK[+72.1]PEPTIDEK").unwrap();
         assert!(!lactyl.matches(&other.residue_mods[2][0]));
+    }
+
+    #[test]
+    fn a_mass_delta_close_to_two_rules_on_one_residue_matches_neither() {
+        let table = PtmTable::embedded().map_err(|e| e.to_string()).unwrap();
+        let acetyl = table.get(1).unwrap();
+        let trimethyl = table.get(37).unwrap();
+        for raw in ["42", "42.0"] {
+            let pf = Peptidoform::parse(&format!("AGK[+{raw}]PEPTIDEK")).unwrap();
+            let m = &pf.residue_mods[2][0];
+            assert!(!acetyl.matches(m), "+{raw}");
+            assert!(!trimethyl.matches(m), "+{raw}");
+        }
+        let acetyl_delta = Peptidoform::parse("AGK[+42.01]PEPTIDEK").unwrap();
+        assert!(acetyl.matches(&acetyl_delta.residue_mods[2][0]));
+        assert!(!trimethyl.matches(&acetyl_delta.residue_mods[2][0]));
+        let trimethyl_delta = Peptidoform::parse("AGK[+42.05]PEPTIDEK").unwrap();
+        assert!(trimethyl.matches(&trimethyl_delta.residue_mods[2][0]));
+        assert!(!acetyl.matches(&trimethyl_delta.residue_mods[2][0]));
+        let named = Peptidoform::parse("AGK[UNIMOD:1]PEPTIDEK").unwrap();
+        assert!(acetyl.matches(&named.residue_mods[2][0]));
     }
 
     #[test]
