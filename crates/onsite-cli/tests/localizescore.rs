@@ -14,7 +14,7 @@ use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use onsite_core::psm::ModificationCandidate;
-use onsite_io::{read_identifications, read_qpx_psms};
+use onsite_io::{read_identifications, read_qpx_psms, write_identifications};
 use parquet::arrow::ArrowWriter;
 
 const LUCXOR_SCORES: [&str; 4] = [
@@ -588,4 +588,82 @@ fn a_table_without_pep_reports_it() {
         .scores
         .iter()
         .all(|s| !s.score_name.starts_with("onsite_lucxor")))));
+}
+
+/// Runs `onsite localize --ptm UNIMOD:21` on `src` and writes `out`; returns success and stderr.
+fn localize_file(src: &Path, out: &Path) -> (bool, String) {
+    let mzml = data_dir().join(format!("{STEM}.mzML"));
+    let res = Command::new(env!("CARGO_BIN_EXE_onsite"))
+        .args([
+            "localize",
+            "-i",
+            mzml.to_str().unwrap(),
+            "-d",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--ptm",
+            "UNIMOD:21",
+            "--threads",
+            "1",
+        ])
+        .output()
+        .expect("failed to execute onsite binary");
+    (
+        res.status.success(),
+        String::from_utf8_lossy(&res.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn idxml_decoy_psms_are_not_localized() {
+    let dir = TempDir::new("idxmldecoys");
+    let src = dir.0.join("in.idXML");
+    let out = dir.0.join("out.idXML");
+    let mut ds =
+        read_identifications(data_dir().join(format!("{STEM}_comet_perc.idparquet"))).unwrap();
+    for (i, p) in ds.psms.iter_mut().enumerate() {
+        p.is_decoy = i % 3 == 0;
+    }
+    ds.source_idparquet = None;
+    let psms = ds.psms.clone();
+    write_identifications(&src, &ds, &psms).unwrap();
+    let (ok, stderr) = localize_file(&src, &out);
+    assert!(ok, "{stderr}");
+    let got = read_identifications(&out).unwrap();
+    assert_eq!(got.psms.len(), psms.len());
+    let key = "Localize_Phospho_site_probs";
+    let mut targets_localized = 0;
+    for p in &got.psms {
+        if p.is_decoy {
+            assert!(
+                p.get_meta(key).is_none(),
+                "decoy PSM {} was localized",
+                p.peptidoform
+            );
+        } else if p.get_meta(key).is_some() {
+            targets_localized += 1;
+        }
+    }
+    assert!(targets_localized > 0, "{stderr}");
+    let decoys = psms.iter().filter(|p| p.is_decoy).count();
+    assert!(
+        stderr.contains(&format!("{decoys} decoy PSM(s) passed through unchanged")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_psm_without_spectrum_fails_after_writing() {
+    let mut rows = rep1_rows();
+    rows[0].scan = 9_999_999;
+    let dir = TempDir::new("nospectrum");
+    let src = dir.0.join("in.psm.parquet");
+    let out = dir.0.join("out.psm.parquet");
+    write_rows(&src, &rows, true);
+    let (ok, stderr) = localize_file(&src, &out);
+    assert!(!ok, "a PSM without spectrum must fail the run: {stderr}");
+    assert!(stderr.contains("1 PSM(s)"), "{stderr}");
+    assert!(stderr.contains("had no spectrum"), "{stderr}");
+    assert!(out.exists(), "partial output must be written");
 }
