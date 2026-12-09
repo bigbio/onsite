@@ -12,7 +12,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
@@ -22,7 +21,6 @@ BLUE = "#257de0"
 ORANGE = "#f47230"
 AQUA = "#00b894"
 TIE = "#c9c9c9"
-NOSCORE = "#ffffff"
 TEXT = "#191919"
 TEXT2 = "#666666"
 GRID = "#e6e6e6"
@@ -38,13 +36,6 @@ CLASSES = [
     ("cit-real", "Citrullination, biological*"),
 ]
 LABEL = dict(CLASSES)
-ALGO = {
-    "A1": "ascore",
-    "A2": "phosphors",
-    "A3": "lucxor",
-    "A4": "localize",
-    "A5": "localize --score lucxor",
-}
 FOOT_REAL = "* biological sets have no ground truth: agreement with the identification engines' site"
 
 plt.rcParams.update(
@@ -81,98 +72,6 @@ def save(fig, stem):
 def hgrid(ax, axis="x"):
     ax.grid(axis=axis, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
-
-
-def outcomes():
-    """(a) Share of correct, wrong, tied and unscored top sites per class and algorithm."""
-    counts = {r["class"]: r for r in read("counts.tsv")}
-    rows = []
-    for r in read("coverage_top1.tsv"):
-        if r["class"] != "pY" and r["algo"] not in ("A4", "A5"):
-            continue
-        base = int(counts[r["class"]]["hard_with_truth"])
-        c, w, t = int(r["correct"]), int(r["wrong"]), int(r["ties"])
-        rows.append((r["class"], r["algo"], c / base, w / base, t / base, (base - c - w - t) / base, base))
-    order = {k: i for i, (k, _) in enumerate(CLASSES)}
-    rows.sort(key=lambda x: (order[x[0]], x[1]))
-
-    fig, ax = plt.subplots(figsize=(8.2, 7.2))
-    y = []
-    labels = []
-    pos = 0.0
-    last = None
-    for cls, algo, *_ in rows:
-        if last is not None and cls != last:
-            pos += 0.6
-        y.append(pos)
-        labels.append(f"{LABEL[cls]}  ·  {ALGO[algo]}")
-        pos += 1.0
-        last = cls
-    segs = [("correct", BLUE, 2), ("wrong", ORANGE, 3), ("tie", TIE, 4), ("not scored", NOSCORE, 5)]
-    left = [0.0] * len(rows)
-    for name, colour, idx in segs:
-        vals = [r[idx] for r in rows]
-        ax.barh(
-            y,
-            vals,
-            left=left,
-            height=0.78,
-            color=colour,
-            edgecolor="white" if name != "not scored" else TEXT2,
-            linewidth=0.8 if name != "not scored" else 0.5,
-            hatch="////" if name == "not scored" else None,
-            label=name,
-        )
-        left = [a + b for a, b in zip(left, vals)]
-    for yi, r in zip(y, rows):
-        note = f"wrong {r[3] * 100:.2f} %   tie {r[4] * 100:.1f} %"
-        if r[5] > 0.0005:
-            note += f"   not scored {r[5] * 100:.1f} %"
-        ax.text(1.01, yi, note, va="center", fontsize=7.5, color=TEXT)
-        ax.text(0.01, yi, f"{r[2] * 100:.1f} %", va="center", fontsize=7.5, color="white")
-    ax.set_yticks(y, labels)
-    ax.invert_yaxis()
-    ax.set_xlim(0, 1)
-    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0], ["0 %", "25 %", "50 %", "75 %", "100 %"])
-    ax.set_xlabel("share of hard PSMs with a reference site (%)")
-    ax.set_title("Top-site outcome per class and algorithm (hard PSMs)", loc="left", fontsize=11)
-    ax.legend(ncol=4, loc="upper left", bbox_to_anchor=(0, -0.07), frameon=False, fontsize=8)
-    fig.text(0.0, 0.0, FOOT_REAL, fontsize=7.5, color=TEXT2)
-    save(fig, "outcomes")
-
-
-def tier_panels(algo, score, bins, stem, title, xlabel):
-    """(b) Accuracy of the top site by the algorithm's own score bin, one panel per class."""
-    data = {}
-    for r in read("tiers.tsv"):
-        if r["algo"] == algo and r["score"] == score:
-            data.setdefault(r["class"], {})[r["bin"]] = (int(r["n"]), float(r["acc"]) if r["acc"] else None)
-    fig, axes = plt.subplots(2, 4, figsize=(11, 5.6), sharey=True)
-    for ax, (cls, name) in zip(axes.flat, CLASSES):
-        d = data.get(cls, {})
-        xs = list(range(len(bins)))
-        acc = [d.get(b, (0, None))[1] if d.get(b, (0, None))[0] > 0 else None for b in bins]
-        ns = [d.get(b, (0, None))[0] for b in bins]
-        heights = [a if a is not None else 0 for a in acc]
-        ax.bar(xs, heights, width=0.72, color=BLUE, edgecolor="white")
-        for x, a, n in zip(xs, acc, ns):
-            if n == 0:
-                ax.text(x, 0.03, "n=0", ha="center", fontsize=6.5, color=TEXT2)
-            else:
-                ax.text(x, min(a, 1.0) + 0.02, f"{a * 100:.0f}", ha="center", fontsize=6.5, color=TEXT)
-                ax.text(x, -0.17, f"{n:,}", ha="center", fontsize=6, color=TEXT2, transform=ax.get_xaxis_transform())
-        ax.set_title(name, fontsize=9, loc="left")
-        ax.set_xticks(xs, bins, fontsize=7)
-        ax.set_ylim(0, 1.12)
-        ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0], ["0", "25", "50", "75", "100"])
-        hgrid(ax, "y")
-    for ax in axes[:, 0]:
-        ax.set_ylabel("top site correct (%)")
-    fig.supxlabel(xlabel + "   (grey numbers under the axis: PSMs per bin)", fontsize=9, y=0.0)
-    fig.suptitle(title, x=0.01, ha="left", fontsize=11)
-    fig.text(0.01, -0.04, FOOT_REAL + "; ties count as not correct", fontsize=7.5, color=TEXT2)
-    fig.tight_layout()
-    save(fig, stem)
 
 
 def flr_calibration():
@@ -261,56 +160,92 @@ def cost():
     save(fig, "cost")
 
 
-def agreement():
-    """(e) Pairwise top-site agreement on phospho-Y (hard PSMs scored by both, no tie)."""
-    names = ["A1", "A2", "A3", "A4", "A5"]
-    m = {}
-    for r in read("agreement.tsv"):
-        if r["class"] == "pY":
-            m[(r["a"], r["b"])] = (float(r["agree"]), int(r["n"]))
-    fig, ax = plt.subplots(figsize=(6.2, 5.2))
+SITE_ALGO = {
+    "A1": "ascore, AScore >= 20",
+    "A2": "phosphors, probability >= 0.99",
+    "A3": "lucxor, local FLR < 0.01",
+    "A4": "localize, gap >= 20 dB",
+    "A5p": "localize --score lucxor, local FLR < 0.01",
+}
+CURVE_COLOUR = {"A1": "#8e6bd1", "A2": "#c94f9a", "A3": AQUA, "A4": BLUE, "A5p": ORANGE}
 
-    cmap = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#6aabf1", "#1b64be", "#0e3d7e"])
-    grid = [[None] * 5 for _ in range(5)]
-    for i, a in enumerate(names):
-        for j, b in enumerate(names):
-            v = m.get((a, b)) or m.get((b, a))
-            if i > j and v:
-                grid[i][j] = v
-    rows_, cols_ = names[1:], names[:-1]
-    arr = np.full((4, 4), np.nan)
-    for i, a in enumerate(rows_):
-        for j, b in enumerate(cols_):
-            v = grid[i + 1][j]
-            if v:
-                arr[i, j] = v[0] * 100
-                colour = "white" if v[0] * 100 > 98.2 else TEXT
-                ax.text(j, i, f"{v[0] * 100:.1f} %\nn={v[1]:,}", ha="center", va="center", fontsize=7.5, color=colour)
-    im = ax.imshow(arr, cmap=cmap, vmin=95, vmax=100)
-    ax.set_xticks(range(4), [ALGO[a] for a in cols_], rotation=30, ha="right")
-    ax.set_yticks(range(4), [ALGO[a] for a in rows_])
-    for s in ax.spines.values():
-        s.set_visible(False)
-    cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.02)
-    cb.set_label("same top site (%)")
-    ax.set_title("Phospho-Y: pairwise top-site agreement", loc="left", fontsize=11)
-    fig.text(0.0, -0.1, "Hard PSMs scored by both algorithms with no tie in either.", fontsize=7.5, color=TEXT2)
-    save(fig, "agreement")
+
+def sites():
+    """Peptide sites per class: localized correctly, localized wrongly, not localized."""
+    rows = read("sites.tsv")
+    fig, axes = plt.subplots(4, 2, figsize=(10, 9.6))
+    for ax, (cls, name) in zip(axes.flat, CLASSES):
+        rs = [r for r in rows if r["cls"] == cls]
+        y = np.arange(len(rs))
+        cor = np.array([int(r["correct"]) for r in rs])
+        fal = np.array([int(r["false"]) for r in rs])
+        nol = np.array([int(r["not_localized"]) for r in rs])
+        ax.barh(y, cor, color=BLUE, height=0.7, label="correct site")
+        ax.barh(y, fal, left=cor, color=ORANGE, height=0.7, label="false site")
+        ax.barh(y, nol, left=cor + fal, color=TIE, height=0.7, label="not localized (ambiguous)")
+        total = int(rs[0]["peptides"])
+        for yi, c, f, r in zip(y, cor, fal, rs):
+            pct = 100 * f / (c + f) if f else 0.0
+            note = f"{c:,} correct" + (f", {f} false ({pct:.2g} %)" if f else ", 0 false")
+            ax.text(total * 1.02, yi, note, va="center", fontsize=7, color=TEXT)
+        ax.set_yticks(y, [SITE_ALGO[r["method"]] for r in rs], fontsize=7)
+        ax.invert_yaxis()
+        ax.set_xlim(0, total * 1.75)
+        ax.spines["left"].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+        se, conf = int(rs[0]["se_sites"]), int(rs[0]["se_conflicting"])
+        ax.set_title(f"{name}: {total:,} peptides, {se:,} sites reported by the search engines", loc="left", fontsize=8.5)
+        ax.set_xticks([0, total], ["0", f"{total:,}"], fontsize=7)
+    axes.flat[0].legend(loc="upper left", bbox_to_anchor=(0, 1.55), ncol=3, frameon=False, fontsize=8)
+    fig.suptitle("Sites per peptide: the site of the best-scoring PSM of each peptide", x=0.01, ha="left", fontsize=11, y=1.03)
+    fig.text(
+        0.01, -0.03,
+        "A peptide is not localized when its best-scoring PSM is below the cutoff, is a tie, or its best PSMs disagree. "
+        "The search engines report more sites\nthan peptides when different PSMs of one peptide carry the modification on "
+        "different residues. " + FOOT_REAL + ".",
+        fontsize=7.5, color=TEXT2,
+    )
+    fig.tight_layout()
+    save(fig, "sites")
+
+
+def sitecurve():
+    """Correct sites against the share of false sites over all cutoffs (synthetic sets only)."""
+    rows = read("sitecurve.tsv")
+    usual = {(r["cls"], r["method"]): r for r in read("sites.tsv")}
+    syn = [c for c in CLASSES if c[0] in ("pY", "cit-syn")]
+    fig, axes = plt.subplots(1, len(syn), figsize=(10, 4.2), sharey=False)
+    for ax, (cls, name) in zip(axes, syn):
+        methods = sorted({r["method"] for r in rows if r["cls"] == cls})
+        for m in methods:
+            pts = [(float(r["false_pct"]), int(r["correct"])) for r in rows
+                   if r["cls"] == cls and r["method"] == m and r["false_pct"] not in ("", "nan")]
+            if not pts:
+                continue
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], color=CURVE_COLOUR[m], linewidth=1.4,
+                    label=SITE_ALGO[m].split(",")[0])
+            u = usual.get((cls, m))
+            if u:
+                ax.plot([float(u["false_pct"])], [int(u["correct"])], marker="o", color=CURVE_COLOUR[m], markersize=5)
+        ax.set_xlim(-0.1, 3)
+        ax.set_title(name, loc="left", fontsize=9)
+        ax.set_xlabel("false sites (%)")
+        hgrid(ax, "y")
+    axes[0].set_ylabel("correct sites")
+    axes[0].legend(loc="lower right", frameon=False, fontsize=7)
+    fig.suptitle("Correct sites against false sites over all cutoffs (dot: usual cutoff)",
+                 x=0.01, ha="left", fontsize=11, y=1.04)
+    fig.text(0.01, -0.06, "Synthetic sets with errors to show; on the acetyl-, methyl- and GG-K pools every method has at most "
+             "one false site at any cutoff (data/sitecurve.tsv).", fontsize=7.5, color=TEXT2)
+    fig.tight_layout()
+    save(fig, "sitecurve")
 
 
 def main():
-    outcomes()
-    tier_panels(
-        "A4", "dB gap", ["<10", "10-20", "20-40", "40-80", "80-200", ">200"], "tiers_localize",
-        "localize: accuracy by score gap of the top site (onsite_site_delta)", "score gap of the top site (dB)",
-    )
-    tier_panels(
-        "A5", "local FLR", ["[0,.01)", "[.01,.05)", "[.05,.10)", "[.10,.25)", "[.25,1]"], "tiers_lucxor",
-        "localize --score lucxor: accuracy by local FLR of the PSM (onsite_lucxor_local_flr)", "local FLR bin",
-    )
+    sites()
+    sitecurve()
     flr_calibration()
     cost()
-    agreement()
 
 
 if __name__ == "__main__":

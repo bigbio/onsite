@@ -1,0 +1,20 @@
+cls	method	label	truth	false_pct	peptides	se_sites	se_conflicting	localized	correct	false	not_localized
+acK	A4	localize (gap >= 20 dB)	True	0.0	134	153	19	134	134	0	0
+acK	A5p	localize --score lucxor (local FLR < 0.01)	True	0.0	134	153	19	134	134	0	0
+cit-real	A4	localize (gap >= 20 dB)	False	2.094240837696335	434	449	15	382	374	8	52
+cit-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.0	434	449	15	314	314	0	120
+cit-syn	A4	localize (gap >= 20 dB)	True	1.3215859030837005	1142	1254	112	1135	1120	15	7
+cit-syn	A5p	localize --score lucxor (local FLR < 0.01)	True	1.1152416356877324	1142	1254	112	1076	1064	12	66
+ggK	A4	localize (gap >= 20 dB)	True	0.0	121	152	31	121	121	0	0
+ggK	A5p	localize --score lucxor (local FLR < 0.01)	True	0.8264462809917356	121	152	31	121	120	1	0
+ggK-real	A4	localize (gap >= 20 dB)	False	0.5423553719008265	4015	4058	43	3872	3851	21	143
+ggK-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.0	4015	4058	43	3734	3734	0	281
+me-real	A4	localize (gap >= 20 dB)	False	1.365006204573657	6144	6241	97	5641	5564	77	503
+me-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.019952114924181964	6144	6241	97	5012	5011	1	1132
+meK	A4	localize (gap >= 20 dB)	True	0.5376344086021505	186	208	22	186	185	1	0
+meK	A5p	localize --score lucxor (local FLR < 0.01)	True	0.0	186	208	22	186	186	0	0
+pY	A1	ascore (AScore >= 20)	True	0.0	103	139	32	101	101	0	2
+pY	A2	phosphors (probability >= 0.99)	True	0.0	103	139	32	102	102	0	1
+pY	A3	lucxor (local FLR < 0.01)	True	1.0869565217391304	103	139	32	92	91	1	11
+pY	A4	localize (gap >= 20 dB)	True	0.0	103	139	32	102	102	0	1
+pY	A5p	localize --score lucxor (local FLR < 0.01)	True	0.0	103	139	32	102	102	0	1
