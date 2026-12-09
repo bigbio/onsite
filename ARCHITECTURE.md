@@ -44,7 +44,8 @@ the Python reference package.
 - **LucXor targets:** the localized modification is a `LucXorTarget` (`lucxor/target.rs`):
   phospho (the `onsite lucxor` path) or one row of the PTM table (`localize --score lucxor`,
   `lucxor/ptmbatch.rs`). A rule target takes its decoy residues from the `decoy` column, leaves
-  unambiguous PSMs out of the FLR fit, and makes the global FLR monotone; phospho is unchanged.
+  unambiguous PSMs out of the FLR fit, scales the decoy-to-real ratio of the FLR by the wrong real
+  placements per decoy placement, and makes the global FLR monotone; phospho is unchanged.
   Rule targets carry no neutral losses in `localize`, which refuses classes labile under the
   activation (and ETD/EThcD, since only b/y ions are scored).
 - **QPX runs:** `localize` localizes only the QPX rows whose `run_file_name` is the run of the

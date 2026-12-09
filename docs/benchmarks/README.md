@@ -213,56 +213,79 @@ tertiles, are in [`data/tiers.tsv`](data/tiers.tsv).
   (22,420 PSMs) and at 0.25 or more 4.7 % (676 PSMs); by LucXor delta, the lowest
   third (delta below 7.6) is 87.9 % correct, the middle third (7.6-25.1) 99.95 % and the top third
   100 %.
-- On biological citrullination every scored PSM has a local and global FLR of 1.0 (343 PSMs), so
-  no FLR threshold passes any of them. The cause is decoy starvation, not the number of training
+- On biological citrullination every scored PSM has a global FLR of 1.0 (489 PSMs), so no FLR
+  threshold passes any of them. The cause is decoy starvation, not the number of training
   PSMs: a run and class with fewer than 2 decoy PSMs gets no FLR fit, and all 22 runs of this set
-  are in that case (2 decoy PSMs in the whole set). The same holds for 24 of the 56 scored
-  synthetic citrullination runs.
+  are in that case (4 decoy PSMs in the whole set). The same holds for 22 of the 68 synthetic
+  citrullination runs.
 
 ### Is the LucXor-model FLR honest?
 
 ![FLR estimate against observed error](img/flr.png)
 
 At a global FLR threshold, the estimate is the mean local FLR of the passing PSMs; the observed
-error is the share of passing PSMs whose top site is not the reference (ties count as errors).
-The share of hard PSMs is passing PSMs / all hard PSMs with a reference site.
+error is the share of passing PSMs whose top site is not the reference (ties count as errors),
+with a bootstrap over runs (200 resamples, 95 % interval). The share of hard PSMs is passing PSMs /
+all hard PSMs with a reference site. For `onsite lucxor` on phospho-Y: 29,886 PSMs (92.1 % of hard)
+pass 0.01, estimated 0.78 %, observed 0.41 %; 31,785 (97.9 %) pass 0.05, estimated 1.38 %, observed
+2.12 % (0.87-2.59 %), inside the interval.
 
-| Class | Algorithm | Global FLR <= | Passing PSMs | Share of hard % | Estimated % | Observed % (bootstrap 95 %) |
-|---|---|---:|---:|---:|---:|---|
-| Phospho-Y | `lucxor` | 0.01 | 29,886 | 92.1 | 0.78 | 0.41 |
-| Phospho-Y | `lucxor` | 0.05 | 31,785 | 97.9 | 1.38 | 2.12 (0.87-2.59) |
-| Phospho-Y | `localize --score lucxor` | 0.05 | 31,905 | 98.3 | 0.08 | 0.04 (0.00-0.06) |
-| Acetyl-K | `localize --score lucxor` | 0.05 | 19,337 | 89.5 | 0.01 | 0.06 (0.04-0.08) |
-| Methyl-K | `localize --score lucxor` | 0.05 | 22,970 | 86.1 | 0.59 | 0.64 (0.25-0.83) |
-| GG-K | `localize --score lucxor` | 0.05 | 17,682 | 91.8 | 0.10 | 0.29 (0.22-0.42) |
-| Citrullination | `localize --score lucxor` | 0.01 | 12,934 | 57.9 | 0.85 | 2.91 |
-| Citrullination | `localize --score lucxor` | 0.05 | 14,765 | 66.1 | 4.09 | 6.41 (5.29-7.52) |
-| Citrullination | `localize --score lucxor` | 0.10 | 15,208 | 68.1 | 5.50 | 7.38 |
-| GG-K, biological* | `localize --score lucxor` | 0.05 | 23,548 | 97.7 | 0.40 | 0.23 (0.17-0.31) |
-| Methyl-K/R, biological* | `localize --score lucxor` | 0.05 | 29,902 | 93.7 | 1.58 | 1.03 (0.92-1.15) |
-| Citrullination, biological* | `localize --score lucxor` | 0.01-0.10 | 0 | 0 | - | - |
+How the decoy residue `A` shapes the FLR of `localize --score lucxor`: the decoy-to-real ratio is
+the number of PSMs whose best placement is a decoy over the number whose best placement is real,
+multiplied by the number of wrong real placements per decoy placement scored over the PSMs of the
+fit (a PSM with n candidate sites has n - 1 wrong placements; this is the T/A scaling of the pAla
+estimate with the correct site removed from T). A PSM whose peptide has no `A` has no decoy
+placement and counts as real, but its wrong placements enter the scaling and its FLR is looked up
+from its delta score like any other PSM. Runs with fewer than 2 decoy PSMs of a class get FLR 1.0
+for every PSM, so on synthetic citrullination 22 of 68 runs, on acetyl-K 2 of 3 runs and on
+biological citrullination all 22 runs pass no PSM at any threshold.
 
-On the synthetic K classes and phospho-Y every PSM passing 0.05 already passes 0.01; all three
-thresholds are in [`data/flr_honesty.tsv`](data/flr_honesty.tsv).
+"Before" below is the plain decoy-to-real ratio, "after" the scaled ratio; localization is
+identical in both, and both columns come from one build of the same hard sets (1 and 4 threads give
+identical output). The data file adds the decoy-residue (pAla) estimate of the same classes,
+ranked by the all-placement delta: [`data/flr_calibration.tsv`](data/flr_calibration.tsv).
+
+| Class | Global FLR <= | Passing, before | Estimated %, before | Observed %, before | Passing, after | Estimated %, after | Observed %, after |
+|---|---:|---:|---|---|---:|---|---|
+| Phospho-Y | 0.01 | 31,901 | 0.08 (0.08-0.08) | 0.04 (0.00-0.06) | 31,901 | 0.14 (0.12-0.14) | 0.04 (0.00-0.06) |
+| Phospho-Y | 0.05 | 31,901 | 0.08 (0.08-0.08) | 0.04 (0.00-0.06) | 31,901 | 0.14 (0.12-0.14) | 0.04 (0.00-0.06) |
+| Phospho-Y | 0.1 | 31,901 | 0.08 (0.08-0.08) | 0.04 (0.00-0.06) | 31,901 | 0.14 (0.12-0.14) | 0.04 (0.00-0.06) |
+| Acetyl-K | 0.01 | 7,650 | 0.01 (0.01-0.01) | 0.14 (0.14-0.14) | 7,650 | 0.00 (0.00-0.00) | 0.14 (0.14-0.14) |
+| Acetyl-K | 0.05 | 7,650 | 0.01 (0.01-0.01) | 0.14 (0.14-0.14) | 7,650 | 0.00 (0.00-0.00) | 0.14 (0.14-0.14) |
+| Acetyl-K | 0.1 | 7,650 | 0.01 (0.01-0.01) | 0.14 (0.14-0.14) | 7,650 | 0.00 (0.00-0.00) | 0.14 (0.14-0.14) |
+| Methyl-K | 0.01 | 25,751 | 0.44 (0.29-0.80) | 0.38 (0.35-0.41) | 25,751 | 0.40 (0.25-0.79) | 0.38 (0.35-0.41) |
+| Methyl-K | 0.05 | 25,751 | 0.44 (0.29-0.80) | 0.38 (0.35-0.41) | 25,751 | 0.40 (0.25-0.79) | 0.38 (0.35-0.41) |
+| Methyl-K | 0.1 | 25,751 | 0.44 (0.29-0.80) | 0.38 (0.35-0.41) | 25,751 | 0.40 (0.25-0.79) | 0.38 (0.35-0.41) |
+| GG-K | 0.01 | 18,517 | 0.03 (0.01-0.04) | 0.46 (0.34-0.53) | 18,517 | 0.02 (0.01-0.03) | 0.46 (0.34-0.53) |
+| GG-K | 0.05 | 18,517 | 0.03 (0.01-0.04) | 0.46 (0.34-0.53) | 18,517 | 0.02 (0.01-0.03) | 0.46 (0.34-0.53) |
+| GG-K | 0.1 | 18,517 | 0.03 (0.01-0.04) | 0.46 (0.34-0.53) | 18,517 | 0.02 (0.01-0.03) | 0.46 (0.34-0.53) |
+| Citrullination | 0.01 | 14,288 | 0.77 (0.63-0.91) | 2.83 (2.27-3.39) | 13,982 | 0.75 (0.62-0.89) | 2.35 (2.01-2.76) |
+| Citrullination | 0.05 | 16,051 | 3.81 (3.21-4.53) | 5.88 (4.88-7.23) | 15,765 | 4.27 (3.51-4.99) | 5.10 (4.35-5.88) |
+| Citrullination | 0.1 | 16,514 | 5.22 (4.16-6.43) | 6.91 (5.80-8.34) | 16,517 | 6.69 (5.51-8.14) | 6.87 (5.79-8.13) |
+| GG-K, biological* | 0.01 | 23,923 | 0.28 (0.25-0.30) | 0.16 (0.09-0.23) | 23,920 | 0.27 (0.24-0.29) | 0.15 (0.08-0.23) |
+| GG-K, biological* | 0.05 | 23,955 | 0.30 (0.27-0.33) | 0.19 (0.12-0.25) | 23,955 | 0.29 (0.26-0.33) | 0.19 (0.12-0.25) |
+| GG-K, biological* | 0.1 | 23,955 | 0.30 (0.27-0.33) | 0.19 (0.12-0.25) | 23,955 | 0.29 (0.26-0.33) | 0.19 (0.12-0.25) |
+| Methyl-K/R, biological* | 0.01 | 31,144 | 0.67 (0.59-0.77) | 0.06 (0.04-0.09) | 30,887 | 0.72 (0.64-0.82) | 0.03 (0.02-0.05) |
+| Methyl-K/R, biological* | 0.05 | 31,700 | 1.17 (1.03-1.37) | 0.26 (0.21-0.31) | 31,698 | 1.57 (1.36-1.86) | 0.26 (0.21-0.31) |
+| Methyl-K/R, biological* | 0.1 | 31,700 | 1.17 (1.03-1.37) | 0.26 (0.21-0.31) | 31,700 | 1.57 (1.36-1.88) | 0.26 (0.21-0.31) |
+| Citrullination, biological* | 0.01-0.10 | 0 | - | - | 0 | - | - |
 
 - Phospho-Y, methyl-K and both biological K/R sets: the observed error is at or below the
-  estimate, or within its interval.
-- Acetyl-K and GG-K: the observed error is 3-5 times the estimate, but both are below 0.3 %
-  (0.06 % vs 0.01 %, 0.29 % vs 0.10 %).
-- Citrullination: the estimate is too low. At a global FLR of 0.01 the passing PSMs have 2.9 %
-  wrong sites, at 0.05 they have 6.4 % (interval 5.3-7.5 %). Do not report a FLR for
-  citrullination from this score.
-
-How the decoy residue `A` shapes this FLR: the decoy-to-real ratio is the number of PSMs whose
-best placement is a decoy over the number whose best placement is real, with no scaling by the
-number of candidate sites. A PSM whose peptide has no `A` has no decoy placement and always counts
-as real; that is 31-44 % of the hard PSMs per class (phospho-Y 33 %, acetyl-K 39 %, methyl-K 32 %,
-GG-K 36 %, synthetic citrullination 42 %). The ratios are small (phospho-Y 37 decoy PSMs to
-31,559 real, acetyl-K 5 to 19,881, methyl-K 150 to 22,076, GG-K 40 to 18,127), and the global FLR
-never exceeds about the ratio except where it is 1.0 (delta near 0, or no FLR fit). On the
-synthetic K and phospho-Y sets the largest global FLR below 1 is 0.0092, so `localize --score
-lucxor` has no PSM with a global FLR in [0.01, 0.25) there, and every PSM passing 0.05 also passes
-0.01. Runs with fewer than 2 decoy PSMs of a class get FLR 1.0 for every PSM (above).
+  estimate, or within its interval, before and after.
+- Acetyl-K and GG-K: the observed error (0.14 % and 0.46 %) is above the estimate (below 0.05 %),
+  but both are below 0.5 %; with 25 decoy PSMs among 18,517 GG-K PSMs a decoy estimate cannot
+  resolve 0.05 % from 0.4 %. On acetyl-K only the one run with at least 2 decoy PSMs passes any PSM.
+- Citrullination: before scaling the estimate was too low (2.83 % observed at 0.01 against 0.77 %,
+  5.88 % at 0.05 against 3.81 %). After scaling the estimate is inside the observed interval at
+  0.10 and just below it at 0.05 (4.27 against 4.35-5.88 %), and still low at 0.01 (0.75 against
+  2.35 %).
+- On the synthetic classes, 4 of the 15 class-threshold pairs have the estimate inside the observed
+  interval after scaling and none before; the mean absolute difference between estimated and
+  observed is 0.32 percentage points after and 0.52 before. On the biological sets the observed
+  error is agreement with the reference, not accuracy.
+- PSMs without `A` (31-43 % of the hard PSMs per class) are not worse than the rest: among PSMs at
+  global FLR 0.05 or below the observed error (after scaling) is 4.93 % without `A` and 5.22 % with `A` for synthetic citrullination, 0.35 and 0.53 % for
+  GG-K, 0.35 and 0.40 % for methyl-K, 0.07 and 0.19 % for acetyl-K, 0.03 and 0.05 % for phospho-Y.
 
 Supplement: decoy-residue FLR of the `localize` probability (`--add-decoys`, decoy residue A,
 estimate = decoy-to-target ratio of top sites scaled by the candidate-residue ratio) at

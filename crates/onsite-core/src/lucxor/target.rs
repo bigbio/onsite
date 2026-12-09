@@ -159,6 +159,13 @@ impl LucXorTarget {
         matches!(self.kind, TargetKind::Rule(_))
     }
 
+    /// True for PTM-table targets: the decoy-to-real ratio of the FLR is scaled by the number of
+    /// wrong real placements per decoy placement. The phospho target keeps the plain ratio, as
+    /// LuciPHOr2 does.
+    pub(crate) fn scales_decoy_ratio(&self) -> bool {
+        matches!(self.kind, TargetKind::Rule(_))
+    }
+
     /// The modification placed on residue `aa` of a localized peptidoform.
     pub(crate) fn site_modification(&self, aa: u8) -> Modification {
         match self.kind {

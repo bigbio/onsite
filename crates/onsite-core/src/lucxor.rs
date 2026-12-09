@@ -76,6 +76,7 @@ struct Round1Outcome {
     delta_score_r2: f64,
     site_scores: BTreeMap<usize, f64>,
     decoy_permutations: usize,
+    wrong_placements: u64,
 }
 
 fn normalize_input_scores(psms: &[PsmRecord]) -> (String, bool, Vec<f64>) {
@@ -647,6 +648,9 @@ where
         }
         if out.delta_score_r1.is_finite() && out.delta_score_r1 > flr_calc.min_delta_score {
             flr_calc.add_psm(out.delta_score_r1, out.is_decoy_r1);
+            if target.scales_decoy_ratio() {
+                flr_calc.add_placements(out.wrong_placements, out.decoy_permutations as u64);
+            }
         }
     }
     let flr_real_count = flr_calc.real_scores.len();
@@ -920,6 +924,7 @@ fn empty_round1_outcome() -> Round1Outcome {
         delta_score_r2: 0.0,
         site_scores: BTreeMap::new(),
         decoy_permutations: 0,
+        wrong_placements: 0,
     }
 }
 
@@ -1092,6 +1097,7 @@ fn score_psm_round1(
         delta_score_r2,
         site_scores,
         decoy_permutations,
+        wrong_placements: real_total - 1,
     }
 }
 
