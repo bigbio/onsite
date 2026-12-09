@@ -2,7 +2,6 @@
 //! `modification_candidates` (QPX PSM input) or as per-PSM site probability metavalues.
 //! With `--score lucxor` the LucXor delta score, FLRs and site scores are added.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,7 @@ use onsite_core::localize::{
     PsmLocalization,
 };
 use onsite_core::lucxor::config::{FragmentMethod, LucXorConfig};
-use onsite_core::lucxor::ptmbatch::run_lucxor_ptm_batch;
+use onsite_core::lucxor::ptmbatch::{run_lucxor_ptm_batch, PtmRuns};
 use onsite_core::lucxor::LucXorRunStats;
 use onsite_core::psm::{format_py_site_dict, MetaValue, ModificationCandidate, PsmRecord};
 use onsite_core::ptm::{parse_unimod_accession, PtmRule, PtmTable};
@@ -65,8 +64,11 @@ pub(crate) enum ScoreArg {
 
 #[derive(Args, Debug)]
 pub(crate) struct LocalizeArgs {
-    #[arg(short = 'i', long = "in-file", alias = "in")]
-    pub in_file: PathBuf,
+    /// Spectra (mzML), one file per run; several files need a QPX PSM table with the rows of
+    /// all of them. With `--score lucxor`, a run whose class has too few decoy PSMs for its own
+    /// FLR takes the FLR fitted on the class over all the runs given.
+    #[arg(short = 'i', long = "in-file", alias = "in", required = true, num_args = 1.., value_delimiter = ',')]
+    pub in_file: Vec<PathBuf>,
     #[arg(short = 'd', long = "id-file", alias = "id")]
     pub id_file: PathBuf,
     #[arg(short = 'o', long = "out-file", alias = "out")]
@@ -424,7 +426,6 @@ fn run_localize_qpx(
     rules: &[&'static PtmRule],
     config: &LocalizeConfig,
     lucxor: Option<&LucXorConfig>,
-    store: &SpectrumStore,
     t0: Instant,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let table = read_qpx_psms(&args.id_file)?;
@@ -436,33 +437,53 @@ fn run_localize_qpx(
             table.null_elements_skipped
         );
     }
-    let selected = rows_of_run(&table, &args.in_file, &args.id_file)?;
-    let psms: Cow<[PsmRecord]> = if selected.len() == table.psms.len() {
-        Cow::Borrowed(&table.psms)
-    } else {
-        Cow::Owned(selected.iter().map(|&i| table.psms[i].clone()).collect())
-    };
-    let t_run = Instant::now();
-    let (mut sub_locs, stats) = run_localize_batch(
-        &psms,
-        |p| store.find_spectrum(&p.spectrum_reference, p.scan),
-        rules,
-        config,
-    );
-    let lucxor_locs = run_lucxor(
-        &psms,
-        |p| store.find_spectrum(&p.spectrum_reference, p.scan),
-        rules,
-        args,
-        lucxor,
-    )?;
-    for (loc, lx) in sub_locs.iter_mut().zip(lucxor_locs.iter()) {
-        add_lucxor_scores(&mut loc.candidates, lx, rules);
+    check_distinct_runs(&args.in_file)?;
+    let activation = args.activation.as_str();
+    let mut pool = lucxor.map(|c| PtmRuns::new(rules, activation, c));
+    let mut run_rows: Vec<Vec<usize>> = Vec::new();
+    let mut run_locs: Vec<Vec<PsmLocalization>> = Vec::new();
+    let mut stats = LocalizeRunStats::default();
+    let mut score_secs = 0.0;
+    for mzml in &args.in_file {
+        let selected = rows_of_run(&table, mzml, &args.id_file)?;
+        log::info!(target: "input", "loading spectra from {}", mzml.display());
+        let store = SpectrumStore::from_mzml(mzml, Some(2))?;
+        log::info!(target: "input", "loaded {} spectra", store.len());
+        let psms: Vec<PsmRecord> = selected.iter().map(|&i| table.psms[i].clone()).collect();
+        let t_run = Instant::now();
+        let (sub_locs, run_stats) = run_localize_batch(
+            &psms,
+            |p| store.find_spectrum(&p.spectrum_reference, p.scan),
+            rules,
+            config,
+        );
+        if let Some(pool) = pool.as_mut() {
+            pool.add_run(&psms, |p| {
+                store.find_spectrum(&p.spectrum_reference, p.scan)
+            })?;
+        }
+        score_secs += t_run.elapsed().as_secs_f64();
+        stats.add(&run_stats);
+        run_rows.push(selected);
+        run_locs.push(sub_locs);
     }
-    let score_secs = t_run.elapsed().as_secs_f64();
+    let t_fit = Instant::now();
+    if let Some(pool) = pool {
+        let mut total = LucXorRunStats::default();
+        for (sub_locs, (lucxor_locs, run_stats)) in run_locs.iter_mut().zip(pool.finish()) {
+            for (loc, lx) in sub_locs.iter_mut().zip(lucxor_locs.iter()) {
+                add_lucxor_scores(&mut loc.candidates, lx, rules);
+            }
+            total.add(&run_stats);
+        }
+        log_lucxor_summary(&total);
+    }
+    score_secs += t_fit.elapsed().as_secs_f64();
     let mut locs = vec![PsmLocalization::default(); table.psms.len()];
-    for (&i, loc) in selected.iter().zip(sub_locs) {
-        locs[i] = loc;
+    for (selected, sub_locs) in run_rows.iter().zip(run_locs) {
+        for (&i, loc) in selected.iter().zip(sub_locs) {
+            locs[i] = loc;
+        }
     }
     let rows = merged_rows(&table.candidates, &locs, rules);
     let out = write_qpx_with_candidates(&table, &rows, &args.out_file)?;
@@ -472,6 +493,18 @@ fn run_localize_qpx(
         t0.elapsed().as_secs_f64(),
         &out.display().to_string(),
     );
+    Ok(())
+}
+
+/// Refuses spectra files that are the same run ([`run_stem`]).
+fn check_distinct_runs(mzmls: &[PathBuf]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for mzml in mzmls {
+        let run = run_stem(&mzml.to_string_lossy());
+        if !seen.insert(run.clone()) {
+            return Err(format!("--in-file lists the run '{run}' more than once"));
+        }
+    }
     Ok(())
 }
 
@@ -506,13 +539,18 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
     };
     let t0 = Instant::now();
     crate::commands::configure_threads(args.threads);
-    log::info!(target: "input", "loading spectra from {}", args.in_file.display());
-    let store = SpectrumStore::from_mzml(&args.in_file, Some(2))?;
-    log::info!(target: "input", "loaded {} spectra", store.len());
-
     if qpx_in {
-        return run_localize_qpx(&args, &rules, &config, lucxor.as_ref(), &store, t0);
+        return run_localize_qpx(&args, &rules, &config, lucxor.as_ref(), t0);
     }
+    if args.in_file.len() > 1 {
+        return Err(
+            "several --in-file spectra files need a QPX PSM table (*.psm.parquet) with their rows"
+                .into(),
+        );
+    }
+    log::info!(target: "input", "loading spectra from {}", args.in_file[0].display());
+    let store = SpectrumStore::from_mzml(&args.in_file[0], Some(2))?;
+    log::info!(target: "input", "loaded {} spectra", store.len());
 
     let mut dataset = read_identifications(&args.id_file)?;
     log::info!(target: "input", "loaded {} PSMs from {}", dataset.psms.len(), args.id_file.display());

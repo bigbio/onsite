@@ -389,6 +389,22 @@ pub struct LocalizeRunStats {
     pub too_many_isoforms: usize,
 }
 
+impl LocalizeRunStats {
+    /// Adds the counts of another run.
+    pub fn add(&mut self, other: &LocalizeRunStats) {
+        self.total += other.total;
+        self.with_target += other.with_target;
+        self.ambiguous += other.ambiguous;
+        self.unambiguous += other.unambiguous;
+        self.unscored += other.unscored;
+        self.missing_spectrum += other.missing_spectrum;
+        self.parse_errors += other.parse_errors;
+        self.best_decoy += other.best_decoy;
+        self.relocated += other.relocated;
+        self.too_many_isoforms += other.too_many_isoforms;
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     with_target: bool,

@@ -52,6 +52,16 @@ impl FlrCalculator {
         }
     }
 
+    /// Adds the PSMs and placement counts of `other` to this calculator, to fit one FLR over
+    /// several runs.
+    pub fn absorb(&mut self, other: &FlrCalculator) {
+        self.real_scores.extend_from_slice(&other.real_scores);
+        self.decoy_scores.extend_from_slice(&other.decoy_scores);
+        self.max_delta_score = self.max_delta_score.max(other.max_delta_score);
+        self.wrong_placements += other.wrong_placements;
+        self.decoy_placements += other.decoy_placements;
+    }
+
     pub fn add_psm(&mut self, delta_score: f64, is_decoy: bool) {
         if !delta_score.is_finite() {
             return;
@@ -369,6 +379,39 @@ mod tests {
             }
         }
         assert!(raised > 0);
+    }
+
+    #[test]
+    fn absorbing_runs_fits_the_union_of_their_psms() {
+        let mut whole = calculator();
+        whole.add_placements(40, 20);
+        let mut a = FlrCalculator::new(0.1);
+        let mut b = FlrCalculator::new(0.1);
+        for (i, &s) in whole.real_scores.iter().enumerate() {
+            let half = if i % 2 == 0 { &mut a } else { &mut b };
+            half.add_psm(s, false);
+        }
+        for (i, &s) in whole.decoy_scores.iter().enumerate() {
+            let half = if i % 2 == 0 { &mut a } else { &mut b };
+            half.add_psm(s, true);
+        }
+        a.add_placements(25, 12);
+        b.add_placements(15, 8);
+        let mut pooled = FlrCalculator::new(0.1);
+        pooled.absorb(&a);
+        pooled.absorb(&b);
+        assert_eq!(pooled.real_scores.len(), whole.real_scores.len());
+        assert_eq!(pooled.decoy_scores.len(), whole.decoy_scores.len());
+        assert_eq!(pooled.max_delta_score, whole.max_delta_score);
+        let mut sorted_whole = whole.clone();
+        sorted_whole.real_scores.sort_by(|x, y| x.total_cmp(y));
+        sorted_whole.decoy_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.real_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.decoy_scores.sort_by(|x, y| x.total_cmp(y));
+        pooled.fit();
+        sorted_whole.fit();
+        assert!(!pooled.mapping.is_empty());
+        assert_eq!(pooled.mapping, sorted_whole.mapping);
     }
 
     #[test]

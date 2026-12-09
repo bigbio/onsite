@@ -53,6 +53,34 @@ pub struct LucXorRunStats {
     pub skipped_classes: Vec<u32>,
 }
 
+impl LucXorRunStats {
+    /// Adds the counts of another run; the unknown modification names and skipped classes are
+    /// merged.
+    pub fn add(&mut self, other: &LucXorRunStats) {
+        self.total += other.total;
+        self.phospho += other.phospho;
+        self.training_psms += other.training_psms;
+        self.flr_real_count += other.flr_real_count;
+        self.flr_decoy_count += other.flr_decoy_count;
+        self.relocated += other.relocated;
+        self.errors += other.errors;
+        self.decoy_permutations += other.decoy_permutations;
+        self.unresolved_mods += other.unresolved_mods;
+        for name in &other.unresolved_mod_names {
+            if !self.unresolved_mod_names.contains(name) {
+                self.unresolved_mod_names.push(name.clone());
+            }
+        }
+        self.unresolved_mod_names.sort();
+        for unimod in &other.skipped_classes {
+            if !self.skipped_classes.contains(unimod) {
+                self.skipped_classes.push(*unimod);
+            }
+        }
+        self.skipped_classes.sort_unstable();
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PreparedPsm {
     seq: PeptideSequence,
@@ -227,7 +255,8 @@ impl BatchError {
     }
 }
 
-/// Model, round-1 scores and FLR of one target over a PSM batch, before output.
+/// Model, round-1 scores and the (unfitted) FLR calculator of one target over a PSM batch, before
+/// output.
 struct ScoredBatch {
     prepared: Vec<PrepareOutcome>,
     r1_outcomes: Vec<Option<Round1Outcome>>,
@@ -515,10 +544,11 @@ where
     let ScoredBatch {
         prepared,
         r1_outcomes,
-        flr_calc,
+        mut flr_calc,
         mut stats,
         unresolved,
     } = scored;
+    flr_calc.fit();
     report_unresolved(&mut stats, unresolved_counts(unresolved.iter()));
 
     let flags: Vec<(bool, bool)> = psms
@@ -547,8 +577,8 @@ where
     Ok(stats)
 }
 
-/// Fits the model for `target` on `psms`, scores round 1 and fits the FLR. The returned stats
-/// leave `relocated` and `errors` at zero.
+/// Fits the model for `target` on `psms` and scores round 1; the returned FLR calculator holds the
+/// PSMs of the FLR and is not fitted. The returned stats leave `relocated` and `errors` at zero.
 fn score_target_batch<'a, F>(
     psms: &[PsmRecord],
     lookup_spectrum: F,
@@ -655,7 +685,6 @@ where
     }
     let flr_real_count = flr_calc.real_scores.len();
     let flr_decoy_count = flr_calc.decoy_scores.len();
-    flr_calc.fit();
 
     let stats = LucXorRunStats {
         total: psms.len(),

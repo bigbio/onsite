@@ -638,3 +638,127 @@ fn min_mz_must_be_finite_and_not_negative() {
         );
     }
 }
+
+const STEM2: &str = "SF_200217_pPeptideLibrary_pool1_HCDnlETcaD_OT_rep2";
+
+/// The rep2 PSMs as rows of run `STEM2` with their idParquet score as PEP.
+fn rep2_rows() -> Vec<Row> {
+    let ds =
+        read_identifications(data_dir().join(format!("{STEM2}_comet_perc.idparquet"))).unwrap();
+    ds.psms
+        .iter()
+        .map(|p| Row {
+            peptidoform: p.peptidoform.clone(),
+            charge: p.precursor_charge as i16,
+            run: STEM2.to_string(),
+            scan: scan_of(&p.spectrum_reference, p.scan),
+            pep: Some(p.score),
+            decoy: false,
+        })
+        .collect()
+}
+
+/// Runs `onsite localize --ptm UNIMOD:21` on the QPX table `rows` with the spectra of `stems`
+/// (all given to one `--in-file`); returns whether it succeeded, its stderr and the candidates
+/// of every output row.
+fn localize_runs(
+    tag: &str,
+    rows: &[Row],
+    stems: &[&str],
+    extra: &[&str],
+) -> (bool, String, Vec<(String, Vec<ModificationCandidate>)>) {
+    let dir = TempDir::new(tag);
+    let src = dir.0.join("in.psm.parquet");
+    let out = dir.0.join("out.psm.parquet");
+    write_rows(&src, rows, true);
+    let mzmls: Vec<String> = stems
+        .iter()
+        .map(|s| data_dir().join(format!("{s}.mzML")).display().to_string())
+        .collect();
+    let res = Command::new(env!("CARGO_BIN_EXE_onsite"))
+        .args(["localize", "-i"])
+        .args(&mzmls)
+        .args([
+            "-d",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--ptm",
+            "UNIMOD:21",
+            "--threads",
+            "1",
+        ])
+        .args(extra)
+        .output()
+        .expect("failed to execute onsite binary");
+    let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
+    if !res.status.success() {
+        return (false, stderr, Vec::new());
+    }
+    let table = read_qpx_psms(&out).unwrap();
+    let cands = table
+        .psms
+        .iter()
+        .map(|p| p.peptidoform.clone())
+        .zip(table.candidates)
+        .collect();
+    (true, stderr, cands)
+}
+
+#[test]
+fn several_runs_in_one_call_are_localized_like_separate_calls() {
+    let mut rows = rep1_rows();
+    let n = rows.len();
+    rows.extend(rep2_rows());
+    let (ok, stderr, both) = localize_runs("multirun", &rows, &[STEM, STEM2], &[]);
+    assert!(ok, "{stderr}");
+    assert_eq!(both.len(), rows.len());
+    let (ok, stderr, first) = localize_runs("run1", &rows, &[STEM], &[]);
+    assert!(ok, "{stderr}");
+    let (ok, stderr, second) = localize_runs("run2", &rows, &[STEM2], &[]);
+    assert!(ok, "{stderr}");
+    assert_eq!(to_tsv(&both[..n]), to_tsv(&first[..n]));
+    assert_eq!(to_tsv(&both[n..]), to_tsv(&second[n..]));
+    assert!(both.iter().any(|(_, c)| !c.is_empty()));
+    assert!(first[n..].iter().all(|(_, c)| c.is_empty()));
+
+    let (ok, stderr, scored) = localize_runs("multirun_lx", &rows, &[STEM, STEM2], &LUCXOR_ARGS);
+    assert!(ok, "{stderr}");
+    assert_eq!(scored.len(), rows.len());
+    assert!(
+        scored.iter().any(|(_, c)| c.iter().any(|c| c
+            .scores
+            .iter()
+            .any(|s| s.score_name == "onsite_lucxor_global_flr"))),
+        "no LucXor scores in the two-run output"
+    );
+}
+
+#[test]
+fn the_same_run_given_twice_is_refused() {
+    let (ok, stderr, _) = localize_runs("dup", &rep1_rows(), &[STEM, STEM], &[]);
+    assert!(!ok);
+    assert!(stderr.contains("more than once"), "{stderr}");
+}
+
+#[test]
+fn several_runs_need_a_qpx_table() {
+    let dir = TempDir::new("idparquet_runs");
+    let out = dir.0.join("out.idparquet");
+    let res = Command::new(env!("CARGO_BIN_EXE_onsite"))
+        .args(["localize", "-i"])
+        .args([
+            data_dir().join(format!("{STEM}.mzML")),
+            data_dir().join(format!("{STEM2}.mzML")),
+        ])
+        .args(["-d"])
+        .arg(data_dir().join(format!("{STEM}_comet_perc.idparquet")))
+        .args(["-o"])
+        .arg(&out)
+        .args(["--ptm", "UNIMOD:21"])
+        .output()
+        .expect("failed to execute onsite binary");
+    assert!(!res.status.success());
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(stderr.contains("QPX PSM table"), "{stderr}");
+}

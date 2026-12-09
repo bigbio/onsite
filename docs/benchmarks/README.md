@@ -306,6 +306,58 @@ This estimate is too low for synthetic phospho-Y, acetyl-K and GG-K and too high
 citrullination and biological GG-K: with alanine as decoy residue it is not calibrated for these
 classes.
 
+### Pooling the FLR statistics over runs
+
+`localize --score lucxor` fits the FLR of a class per run. A run with fewer than 2 decoy PSMs gets
+no fit and every PSM of the run gets FLR 1.0 (the starved runs listed above). With several
+`-i` spectra files and one QPX table, the call fits each run as before and gives a starved run the
+FLR fitted on the decoy and real delta scores of all runs of the class together
+(`FLR pooled over N runs` in the log). Runs that have their own FLR keep it, and localization is
+identical to separate single-run calls: the scores, ties and top sites do not depend on the FLR.
+
+Rerun on the benchmark inputs with one call per class (every run of the class in one `-i` list),
+1 and 4 threads give identical records for all 181,915 scored PSMs. Against the per-run outputs
+of the same build, top site, tie flag and delta score are identical for every PSM; the local and global FLR
+changes in 30 runs, exactly the runs whose own FLR was 1.0 for every PSM, and in no other run
+([`data/pooling.tsv`](data/pooling.tsv)). The estimate is the mean local FLR of the passing PSMs,
+the observed error the share whose top site is not the reference (ties count as errors), with a
+bootstrap over runs (200 resamples, 95 % interval). The pool uses all runs of the class, including
+the run being scored, so this is the in-sample effect; the held-out evaluation follows.
+
+| Class | Runs | Global FLR <= | Passing, own run | Estimated / observed %, own run | Passing, pooled | Estimated / observed %, pooled |
+|---|---:|---:|---:|---|---:|---|
+| Phospho-Y | 2 | 0.05 | 31,901 | 0.14 / 0.04 | 31,901 | 0.14 / 0.04 |
+| Acetyl-K | 3 | 0.05 | 7,650 | 0.00 / 0.14 | 21,513 | 0.00 / 0.16 (0.00-0.18) |
+| Methyl-K | 3 | 0.05 | 25,751 | 0.40 / 0.38 | 25,751 | 0.40 / 0.38 |
+| GG-K | 3 | 0.05 | 18,517 | 0.02 / 0.46 | 19,218 | 0.02 / 0.49 (0.34-0.61) |
+| Citrullination | 55 | 0.01 | 13,982 | 0.75 / 2.35 | 19,093 | 0.62 / 1.78 (1.32-2.25) |
+| Citrullination | 55 | 0.05 | 15,765 | 4.27 / 5.10 | 20,953 | 3.39 / 3.94 (3.06-4.85) |
+| Citrullination | 55 | 0.10 | 16,517 | 6.69 / 6.87 | 21,705 | 5.26 / 5.32 (4.21-6.75) |
+| GG-K, biological* | 16 | 0.05 | 23,955 | 0.29 / 0.19 | 23,955 | 0.29 / 0.19 |
+| Methyl-K/R, biological* | 30 | 0.05 | 31,698 | 1.57 / 0.26 | 31,698 | 1.57 / 0.26 |
+| Citrullination, biological* | 16 | 0.05 | 0 | - | 486 | 0.51 / 0.41 (0.00-0.94) |
+
+The runs counted are those with hard PSMs that have a reference site. Phospho-Y and methyl-K have no starved run, so pooling
+does not touch them. Acetyl-K and GG-K have one or two starved runs, and pooling adds their PSMs to
+the passing set at an observed error that stays below 0.5 %. On synthetic citrullination the
+passing set grows by 22-36 % and the estimate moves from below the observed interval towards the
+observed error (0.05: 4.27 against 5.10 before, 3.39 against 3.94 after). The biological
+citrullination set, where no run had an FLR, now has one for 486 of its 489 scored PSMs; its
+observed error is agreement with the search engines, not accuracy.
+
+Held-out check ([`data/heldout.tsv`](data/heldout.tsv)): the runs of each class were split into
+training and test runs (leave-one-run-out for classes with fewer than 6 runs, random halves
+otherwise), the pooled statistics were fitted on the training runs only and applied to the test
+runs, with three split seeds (7, 11, 13). Over the 15 class-threshold pairs of the synthetic
+classes, the mean absolute difference between estimated and observed error is 0.329 percentage
+points with the own-run fit, 0.276 / 0.277 / 0.274 with the own fit and a pooled fit for starved runs (the
+variant implemented), and 0.52-0.54 when every run takes the pooled fit. The number of pairs whose estimate lies inside
+the observed interval depends on the split seed (own run 5 / 4 / 4, starved runs pooled 8 / 8 / 5,
+always pooled 6 / 6 / 6) and is not used as evidence; the mean absolute difference is stable
+across seeds, and the starved-run fit improves on the own-run fit in every seed. Always pooling
+was rejected: it replaces the fit of runs that have enough PSMs for their own, and its mean absolute difference
+(0.52-0.54) is larger than that of the own-run fit.
+
 ### Agreement between algorithms (phospho-Y)
 
 ![Pairwise agreement on phospho-Y](img/agreement.png)
@@ -415,7 +467,7 @@ Other notes:
 - [`data/`](data/): `counts.tsv` (PSMs per class), `coverage_top1.tsv` (outcomes),
   `tiers.tsv` (accuracy by score bin), `flr_honesty.tsv` (FLR estimate vs observed error; for the
   supplement rows `threshold` is the probability and `estimated_flr` the decoy-residue estimate),
-  `agreement.tsv`, `cost.tsv`, `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
+  `agreement.tsv`, `cost.tsv`, `pooling.tsv` and `heldout.tsv` (FLR pooled over runs, in-sample and held-out), `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
   accuracy definition above), `determinism.tsv` (PSMs with the same result with 1 and 4 threads).
 - [`plots.py`](plots.py): `python3 plots.py` writes the figures in [`img/`](img/) (PNG at 200 dpi
   and SVG; needs matplotlib and numpy).

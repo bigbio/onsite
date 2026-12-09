@@ -7,13 +7,15 @@
 //! the LucXor estimate as computed, and it is not monotone in the delta score. A class with too
 //! few PSMs to fit the model, or without any finite PEP or score to choose training PSMs, is
 //! skipped. Only PSMs with a finite score train the model. Unknown modification names are
-//! logged once per run.
+//! logged once per run. With several runs ([`PtmRuns`]) a run whose class has too few real or
+//! decoy PSMs to fit its own FLR takes the FLR fitted on the class over all runs.
 
 use rayon::prelude::*;
 
 use crate::chemistry::PeptideSequence;
 use crate::localize::{count_target_events, LucXorLocalization};
 use crate::lucxor::config::LucXorConfig;
+use crate::lucxor::flr::FlrCalculator;
 use crate::lucxor::target::LucXorTarget;
 use crate::lucxor::{
     report_unresolved, score_target_batch, unresolved_counts, BatchError, LucXorRunStats,
@@ -23,10 +25,179 @@ use crate::psm::PsmRecord;
 use crate::ptm::PtmRule;
 use crate::spectrum::Spectrum;
 
-/// LucXor localization of every class of `rules` on `psms` (spectra of `activation`). Returns,
-/// in input order, the [`LucXorLocalization`]s of each PSM (one per class scored on it, none
-/// for PSMs with a single candidate placement) and the run statistics summed over classes.
-/// Classes whose model cannot be fitted are listed in `skipped_classes`.
+/// The LucXor scores of one run: per class, the PSMs that carry it and their scored batch.
+struct ScoredRun {
+    total: usize,
+    classes: Vec<ScoredClass>,
+    skipped: Vec<u32>,
+    unresolved: Vec<Vec<String>>,
+}
+
+struct ScoredClass {
+    rule: &'static PtmRule,
+    members: Vec<usize>,
+    scored: ScoredBatch,
+}
+
+/// LucXor scoring of the classes of `rules` over one or more runs. Each run is scored with its
+/// own model; the FLR of a class is fitted on the PSMs of the run itself, and a run whose class
+/// has too few PSMs for that (fewer than 2 real or 2 decoy placements above the minimum delta
+/// score) takes the FLR fitted on the PSMs of the class over all runs. With one run, the FLR is
+/// the run's own.
+pub struct PtmRuns<'c> {
+    rules: &'c [&'static PtmRule],
+    activation: &'c str,
+    config: &'c LucXorConfig,
+    runs: Vec<ScoredRun>,
+}
+
+impl<'c> PtmRuns<'c> {
+    pub fn new(
+        rules: &'c [&'static PtmRule],
+        activation: &'c str,
+        config: &'c LucXorConfig,
+    ) -> Self {
+        Self {
+            rules,
+            activation,
+            config,
+            runs: Vec::new(),
+        }
+    }
+
+    /// Scores every class on `psms`, the PSMs of one run (spectra of `lookup_spectrum`). The
+    /// spectra are not needed after this call.
+    pub fn add_run<'a, F>(&mut self, psms: &[PsmRecord], lookup_spectrum: F) -> Result<(), String>
+    where
+        F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
+    {
+        let parsed: Vec<Option<PeptideSequence>> = psms
+            .par_iter()
+            .map(|p| PeptideSequence::parse(&p.peptidoform).ok())
+            .collect();
+        let mut run = ScoredRun {
+            total: psms.len(),
+            classes: Vec::new(),
+            skipped: Vec::new(),
+            unresolved: vec![Vec::new(); psms.len()],
+        };
+        for &rule in self.rules {
+            let members: Vec<usize> = parsed
+                .iter()
+                .enumerate()
+                .filter(|(_, seq)| {
+                    seq.as_ref()
+                        .is_some_and(|s| count_target_events(s, rule) > 0)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let class_psms: Vec<PsmRecord> = members.iter().map(|&i| psms[i].clone()).collect();
+            if !class_psms
+                .iter()
+                .any(|p| p.posterior_error_probability.is_finite() || p.score.is_finite())
+            {
+                log::warn!(
+                    target: "lucxor",
+                    "UNIMOD:{} ({}) skipped: no usable PEP or score on its {} PSM(s) to choose training PSMs; its candidates carry no LucXor scores",
+                    rule.unimod,
+                    rule.name,
+                    class_psms.len()
+                );
+                run.skipped.push(rule.unimod);
+                continue;
+            }
+            let target = LucXorTarget::from_rule(rule, self.activation);
+            let scored =
+                match score_target_batch(&class_psms, &lookup_spectrum, &target, self.config) {
+                    Ok(scored) => scored,
+                    Err(BatchError::Config(msg)) => return Err(msg),
+                    Err(BatchError::Model(msg)) => {
+                        log::warn!(
+                            target: "lucxor",
+                            "UNIMOD:{} ({}) skipped: {msg}; its candidates carry no LucXor scores",
+                            rule.unimod,
+                            rule.name
+                        );
+                        run.skipped.push(rule.unimod);
+                        continue;
+                    }
+                };
+            for (k, &i) in members.iter().enumerate() {
+                for name in &scored.unresolved[k] {
+                    if !run.unresolved[i].contains(name) {
+                        run.unresolved[i].push(name.clone());
+                    }
+                }
+            }
+            run.classes.push(ScoredClass {
+                rule,
+                members,
+                scored,
+            });
+        }
+        self.runs.push(run);
+        Ok(())
+    }
+
+    /// Fits the FLRs and returns, per run in the order given to [`PtmRuns::add_run`], the
+    /// [`LucXorLocalization`]s of each PSM (one per class scored on it, none for PSMs with a
+    /// single candidate placement) and the run statistics summed over classes. Classes whose
+    /// model cannot be fitted are listed in `skipped_classes`.
+    pub fn finish(mut self) -> Vec<(Vec<Vec<LucXorLocalization>>, LucXorRunStats)> {
+        for &rule in self.rules {
+            self.fit_class(rule);
+        }
+        self.runs.into_iter().map(finish_run).collect()
+    }
+
+    /// Fits the FLR of every run's `rule` batch; runs that cannot fit their own take the fit
+    /// over the PSMs of all runs.
+    fn fit_class(&mut self, rule: &'static PtmRule) {
+        let mut batches: Vec<&mut FlrCalculator> = Vec::new();
+        for run in self.runs.iter_mut() {
+            if let Some(class) = run
+                .classes
+                .iter_mut()
+                .find(|c| c.rule.unimod == rule.unimod)
+            {
+                batches.push(&mut class.scored.flr_calc);
+            }
+        }
+        for calc in batches.iter_mut() {
+            calc.fit();
+        }
+        let starved: Vec<usize> = (0..batches.len())
+            .filter(|&i| batches[i].mapping.is_empty())
+            .collect();
+        if starved.is_empty() || batches.len() < 2 {
+            return;
+        }
+        let mut pooled = FlrCalculator::new(self.config.min_delta_score);
+        for calc in batches.iter() {
+            pooled.absorb(calc);
+        }
+        pooled.fit();
+        log::info!(
+            target: "lucxor",
+            "UNIMOD:{} ({}): FLR pooled over {} runs ({} real and {} decoy PSMs) for the {} run(s) with too few of their own",
+            rule.unimod,
+            rule.name,
+            batches.len(),
+            pooled.real_scores.len(),
+            pooled.decoy_scores.len(),
+            starved.len()
+        );
+        for i in starved {
+            batches[i].mapping = pooled.mapping.clone();
+        }
+    }
+}
+
+/// LucXor localization of every class of `rules` on `psms`, the PSMs of one run (spectra of
+/// `activation`): [`PtmRuns`] with a single run.
 pub fn run_lucxor_ptm_batch<'a, F>(
     psms: &[PsmRecord],
     lookup_spectrum: F,
@@ -37,59 +208,24 @@ pub fn run_lucxor_ptm_batch<'a, F>(
 where
     F: Fn(&PsmRecord) -> Option<&'a Spectrum> + Sync,
 {
-    let parsed: Vec<Option<PeptideSequence>> = psms
-        .par_iter()
-        .map(|p| PeptideSequence::parse(&p.peptidoform).ok())
-        .collect();
-    let mut out: Vec<Vec<LucXorLocalization>> = vec![Vec::new(); psms.len()];
+    let mut runs = PtmRuns::new(rules, activation, config);
+    runs.add_run(psms, lookup_spectrum)?;
+    Ok(runs.finish().remove(0))
+}
+
+fn finish_run(run: ScoredRun) -> (Vec<Vec<LucXorLocalization>>, LucXorRunStats) {
+    let mut out: Vec<Vec<LucXorLocalization>> = vec![Vec::new(); run.total];
     let mut stats = LucXorRunStats {
-        total: psms.len(),
+        total: run.total,
+        skipped_classes: run.skipped,
         ..Default::default()
     };
-    let mut unresolved: Vec<Vec<String>> = vec![Vec::new(); psms.len()];
-    for &rule in rules {
-        let members: Vec<usize> = parsed
-            .iter()
-            .enumerate()
-            .filter(|(_, seq)| {
-                seq.as_ref()
-                    .is_some_and(|s| count_target_events(s, rule) > 0)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        let class_psms: Vec<PsmRecord> = members.iter().map(|&i| psms[i].clone()).collect();
-        if !class_psms
-            .iter()
-            .any(|p| p.posterior_error_probability.is_finite() || p.score.is_finite())
-        {
-            log::warn!(
-                target: "lucxor",
-                "UNIMOD:{} ({}) skipped: no usable PEP or score on its {} PSM(s) to choose training PSMs; its candidates carry no LucXor scores",
-                rule.unimod,
-                rule.name,
-                class_psms.len()
-            );
-            stats.skipped_classes.push(rule.unimod);
-            continue;
-        }
-        let target = LucXorTarget::from_rule(rule, activation);
-        let mut scored = match score_target_batch(&class_psms, &lookup_spectrum, &target, config) {
-            Ok(scored) => scored,
-            Err(BatchError::Config(msg)) => return Err(msg),
-            Err(BatchError::Model(msg)) => {
-                log::warn!(
-                    target: "lucxor",
-                    "UNIMOD:{} ({}) skipped: {msg}; its candidates carry no LucXor scores",
-                    rule.unimod,
-                    rule.name
-                );
-                stats.skipped_classes.push(rule.unimod);
-                continue;
-            }
-        };
+    for ScoredClass {
+        rule,
+        members,
+        mut scored,
+    } in run.classes
+    {
         if scored.flr_calc.mapping.is_empty() {
             log::warn!(
                 target: "lucxor",
@@ -103,11 +239,6 @@ where
         make_global_monotone(&mut scored.flr_calc.mapping);
         add_class_stats(&mut stats, &scored.stats);
         for (k, &i) in members.iter().enumerate() {
-            for name in &scored.unresolved[k] {
-                if !unresolved[i].contains(name) {
-                    unresolved[i].push(name.clone());
-                }
-            }
             if let Some(lx) = class_localization(&scored, k, rule) {
                 if is_relocated(&scored, k, &lx, rule) {
                     stats.relocated += 1;
@@ -118,9 +249,9 @@ where
             }
         }
     }
-    stats.unresolved_mods = unresolved.iter().filter(|n| !n.is_empty()).count();
-    report_unresolved(&mut stats, unresolved_counts(unresolved.iter()));
-    Ok((out, stats))
+    stats.unresolved_mods = run.unresolved.iter().filter(|n| !n.is_empty()).count();
+    report_unresolved(&mut stats, unresolved_counts(run.unresolved.iter()));
+    (out, stats)
 }
 
 /// Running minimum of the global FLR over a mapping `(delta, global, local)` sorted by

@@ -46,6 +46,9 @@ the Python reference package.
   `lucxor/ptmbatch.rs`). A rule target takes its decoy residues from the `decoy` column, leaves
   unambiguous PSMs out of the FLR fit, scales the decoy-to-real ratio of the FLR by the wrong real
   placements per decoy placement, and makes the global FLR monotone; phospho is unchanged.
+  `PtmRuns` (`lucxor/ptmbatch.rs`) scores several runs, each with its own model, and fits the
+  FLR per run and class; a run with too few decoy PSMs for its own FLR takes the FLR fitted on
+  the class over all the runs.
   Rule targets carry no neutral losses in `localize`, which refuses classes labile under the
   activation (and ETD/EThcD, since only b/y ions are scored).
 - **QPX runs:** `localize` localizes only the QPX rows whose `run_file_name` is the run of the

@@ -8,7 +8,7 @@ use onsite_core::localize::{
     LUCXOR_GLOBAL_FLR_SCORE, LUCXOR_LOCAL_FLR_SCORE, LUCXOR_SITE_SCORE,
 };
 use onsite_core::lucxor::config::LucXorConfig;
-use onsite_core::lucxor::ptmbatch::run_lucxor_ptm_batch;
+use onsite_core::lucxor::ptmbatch::{run_lucxor_ptm_batch, PtmRuns};
 use onsite_core::lucxor::LucXorRunStats;
 use onsite_core::psm::{MetaValue, PsmRecord};
 use onsite_core::ptm::{PtmRule, PtmTable};
@@ -596,4 +596,71 @@ fn y1_places_the_modification_between_the_last_two_residues() {
         "{correct} of {} PSMs placed on the last residue, {stats:?}",
         moved.len()
     );
+}
+
+fn flrs(out: &[Vec<LucXorLocalization>]) -> Vec<(Vec<usize>, f64, f64, f64)> {
+    out.iter()
+        .flatten()
+        .map(|l| (l.best_positions.clone(), l.delta, l.global_flr, l.local_flr))
+        .collect()
+}
+
+#[test]
+fn a_run_without_decoys_takes_the_flr_pooled_over_runs() {
+    let rule = table_rule("A");
+    let full = data(rule.mass());
+    let mut few = Data {
+        psms: Vec::new(),
+        spectra: full.spectra.clone(),
+        truth: Vec::new(),
+    };
+    few.psms = full
+        .psms
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i > 0 && *i < 90 && i % DEGRADED_EVERY != 0)
+        .map(|(_, p)| p.clone())
+        .collect();
+    let (alone, alone_stats) = run(rule, &few, 20);
+    assert!(alone_stats.flr_decoy_count < 2, "{alone_stats:?}");
+    assert!(flrs(&alone).iter().all(|f| f.2 == 1.0 && f.3 == 1.0));
+    let (full_alone, full_stats) = run(rule, &full, 20);
+    assert!(full_stats.flr_decoy_count >= 2, "{full_stats:?}");
+
+    let rules = [rule];
+    let cfg = config(20);
+    let mut runs = PtmRuns::new(&rules, "HCD", &cfg);
+    runs.add_run(&full.psms, |p| full.spectra.get(&p.scan))
+        .unwrap();
+    runs.add_run(&few.psms, |p| few.spectra.get(&p.scan))
+        .unwrap();
+    let pooled = runs.finish();
+    assert_eq!(pooled.len(), 2);
+    assert_eq!(flrs(&pooled[0].0), flrs(&full_alone));
+    let (few_pooled, few_stats) = &pooled[1];
+    assert_eq!(few_stats.flr_decoy_count, alone_stats.flr_decoy_count);
+    let before = flrs(&alone);
+    let after = flrs(few_pooled);
+    assert_eq!(before.len(), after.len());
+    for (b, a) in before.iter().zip(after.iter()) {
+        assert_eq!((&b.0, b.1), (&a.0, a.1), "the localization is unchanged");
+    }
+    assert!(
+        after.iter().any(|f| f.2 < 1.0),
+        "the pooled FLR gives the run an estimate"
+    );
+}
+
+#[test]
+fn one_run_through_the_pool_is_the_run_alone() {
+    let rule = table_rule("A");
+    let d = data(rule.mass());
+    let (alone, _) = run(rule, &d, 50);
+    let rules = [rule];
+    let cfg = config(50);
+    let mut runs = PtmRuns::new(&rules, "HCD", &cfg);
+    runs.add_run(&d.psms, |p| d.spectra.get(&p.scan)).unwrap();
+    let mut pooled = runs.finish();
+    assert_eq!(pooled.len(), 1);
+    assert_eq!(flrs(&pooled.remove(0).0), flrs(&alone));
 }
