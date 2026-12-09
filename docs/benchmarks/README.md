@@ -348,15 +348,17 @@ observed error is agreement with the search engines, not accuracy.
 Held-out check ([`data/heldout.tsv`](data/heldout.tsv)): the runs of each class were split into
 training and test runs (leave-one-run-out for classes with fewer than 6 runs, random halves
 otherwise), the pooled statistics were fitted on the training runs only and applied to the test
-runs, with three split seeds (7, 11, 13). Over the 15 class-threshold pairs of the synthetic
-classes, the mean absolute difference between estimated and observed error is 0.329 percentage
-points with the own-run fit, 0.276 / 0.277 / 0.274 with the own fit and a pooled fit for starved runs (the
-variant implemented), and 0.52-0.54 when every run takes the pooled fit. The number of pairs whose estimate lies inside
-the observed interval depends on the split seed (own run 5 / 4 / 4, starved runs pooled 8 / 8 / 5,
-always pooled 6 / 6 / 6) and is not used as evidence; the mean absolute difference is stable
-across seeds, and the starved-run fit improves on the own-run fit in every seed. Always pooling
-was rejected: it replaces the fit of runs that have enough PSMs for their own, and its mean absolute difference
-(0.52-0.54) is larger than that of the own-run fit.
+runs, with three split seeds (7, 11, 13). The fits use every scored PSM of a run, with the same
+placement counts as the code, so the own-run rows equal those of `pooling.tsv`; the error is
+measured on the hard PSMs. Over the 15 class-threshold pairs of the synthetic classes, the mean
+absolute difference between estimated and observed error is 0.315 percentage points with the
+own-run fit, 0.265 / 0.265 / 0.262 with the own fit and a pooled fit for starved runs (the variant
+implemented), and 0.50-0.52 when every run takes the pooled fit. The number of pairs whose
+estimate lies inside the observed interval depends on the split seed and is not used as evidence;
+the mean absolute difference is stable across seeds, and the starved-run fit improves on the
+own-run fit in every seed. Always pooling was rejected: it replaces the fit of runs that have
+enough PSMs for their own, and its mean absolute difference (0.50-0.52) is larger than that of the
+own-run fit.
 
 ### Agreement between algorithms (phospho-Y)
 
