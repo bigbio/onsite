@@ -106,7 +106,7 @@ fn strip_charge_suffix(s: &str) -> Result<(&str, Option<i32>), ChemistryError> {
     Ok((&s[..slash], Some(charge)))
 }
 
-fn numeric_mass_tolerance(raw: &str) -> f64 {
+pub(crate) fn numeric_mass_tolerance(raw: &str) -> f64 {
     let decimals = raw
         .split_once('.')
         .map(|(_, frac)| {
