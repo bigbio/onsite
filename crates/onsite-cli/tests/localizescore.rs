@@ -656,7 +656,11 @@ fn idxml_decoy_psms_are_not_localized() {
 #[test]
 fn a_psm_without_spectrum_fails_after_writing() {
     let mut rows = rep1_rows();
-    rows[0].scan = 9_999_999;
+    let phospho = rows
+        .iter()
+        .position(|r| r.peptidoform.contains("UNIMOD:21") || r.peptidoform.contains("Phospho"))
+        .expect("a phospho PSM in rep1");
+    rows[phospho].scan = 9_999_999;
     let dir = TempDir::new("nospectrum");
     let src = dir.0.join("in.psm.parquet");
     let out = dir.0.join("out.psm.parquet");
