@@ -20,6 +20,9 @@ const ACETYL_K_DIAGNOSTIC_MZ: [f64; 2] = [126.0913, 143.1179];
 const PLANTED: usize = 200;
 const DEGRADED_EVERY: usize = 33;
 const BODY: &[u8] = b"DEFHILNPQSTVWY";
+/// N-terminal label of the labeled data, as a ProForma mass shift and in Da.
+const LABEL_TAG: &str = "[+229.162932]-";
+const LABEL_MASS: f64 = 229.162932;
 
 struct Rng(u64);
 
@@ -86,13 +89,15 @@ fn spectrum(
     scan: i32,
     rng: &mut Rng,
 ) -> Spectrum {
-    spectrum_mods(residues, &[(site, mass)], dropped, scan, rng)
+    spectrum_mods(residues, &[(site, mass)], 0.0, dropped, scan, rng)
 }
 
-/// [`spectrum`] with a mass shift on each `(residue, mass)` of `mods`.
+/// [`spectrum`] with a mass shift on each `(residue, mass)` of `mods` and `nterm` Da on the
+/// N terminus.
 fn spectrum_mods(
     residues: &[u8],
     mods: &[(usize, f64)],
+    nterm: f64,
     dropped: std::ops::Range<usize>,
     scan: i32,
     rng: &mut Rng,
@@ -114,7 +119,7 @@ fn spectrum_mods(
             continue;
         }
         for mz in [
-            prefix + PROTON_MASS,
+            prefix + nterm + PROTON_MASS,
             total - prefix + WATER_MASS + PROTON_MASS,
         ] {
             peaks.push(Peak {
@@ -153,7 +158,12 @@ fn psm(scan: i32, residues: &[u8], acetyl_at: usize) -> PsmRecord {
 
 /// A PSM whose peptidoform carries each `(residue, tag)` of `mods`.
 fn psm_mods(scan: i32, residues: &[u8], mods: &[(usize, &str)]) -> PsmRecord {
-    let mut pf = String::new();
+    psm_labeled(scan, residues, mods, "")
+}
+
+/// [`psm_mods`] with `prefix` (an N-terminal modification) in front of the peptidoform.
+fn psm_labeled(scan: i32, residues: &[u8], mods: &[(usize, &str)], prefix: &str) -> PsmRecord {
+    let mut pf = String::from(prefix);
     for (i, &aa) in residues.iter().enumerate() {
         pf.push(aa as char);
         for (_, tag) in mods.iter().filter(|m| m.0 == i) {
@@ -202,6 +212,11 @@ struct Data {
 /// the lysines removed; then 20 PSMs whose spectra carry the acetyl mass on the alanine (10)
 /// or the glycine (10).
 fn data(mass: f64) -> Data {
+    data_labeled(mass, "", 0.0)
+}
+
+/// [`data`] with the N-terminal modification `label_tag` of mass `label_mass` on every peptide.
+fn data_labeled(mass: f64, label_tag: &str, label_mass: f64) -> Data {
     let mut rng = Rng(0x5eed_1234_abcd_0042);
     let mut out = Data {
         psms: Vec::new(),
@@ -230,9 +245,21 @@ fn data(mass: f64) -> Data {
         }
         out.spectra.insert(
             scan,
-            spectrum(&case.residues, site, mass, dropped, scan, &mut rng),
+            spectrum_mods(
+                &case.residues,
+                &[(site, mass)],
+                label_mass,
+                dropped,
+                scan,
+                &mut rng,
+            ),
         );
-        out.psms.push(psm(scan, &case.residues, reported));
+        out.psms.push(psm_labeled(
+            scan,
+            &case.residues,
+            &[(reported, "[UNIMOD:1]")],
+            label_tag,
+        ));
     }
     out
 }
@@ -296,6 +323,26 @@ fn recovers_planted_site() {
         median(correct.clone()) > median(wrong.clone()),
         "correct {correct:?} wrong {wrong:?}"
     );
+}
+
+#[test]
+fn recovers_planted_site_with_an_n_terminal_label() {
+    let rule = table_rule("A");
+    let d = data_labeled(rule.mass(), LABEL_TAG, LABEL_MASS);
+    let (out, stats) = run(rule, &d, 50);
+    assert!(stats.skipped_classes.is_empty(), "{stats:?}");
+    let correct = d
+        .truth
+        .iter()
+        .enumerate()
+        .filter(|(i, &site)| {
+            out[*i]
+                .iter()
+                .any(|l| l.unimod == 1 && l.best_positions == vec![site + 1])
+        })
+        .count();
+    let accuracy = correct as f64 / d.truth.len() as f64;
+    assert!(accuracy >= 0.95, "accuracy {accuracy}, {stats:?}");
 }
 
 #[test]
@@ -434,7 +481,7 @@ fn two_classes_in_one_run_keep_their_own_scores() {
         let truth = [(ks[a], acetyl.mass()), (ks[g], gg.mass())];
         spectra.insert(
             scan,
-            spectrum_mods(&case.residues, &truth, 0..0, scan, &mut rng),
+            spectrum_mods(&case.residues, &truth, 0.0, 0..0, scan, &mut rng),
         );
         let mut tags = vec![(ks[reported], "[UNIMOD:1]"), (ks[g], "[UNIMOD:121]")];
         match i {

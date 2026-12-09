@@ -473,6 +473,8 @@ pub struct TrainingSample<'a> {
     pub sequence: &'a PeptideSequence,
     pub charge: i32,
     pub spectrum: &'a LucXorSpectrum,
+    /// Whether the training ions carry the terminal modifications of `sequence`.
+    pub terminal_mods: bool,
 }
 
 impl LucXorModel {
@@ -660,6 +662,7 @@ fn collect_training_peaks(
         sample.sequence,
         max_charge,
         config.min_mz,
+        sample.terminal_mods,
         theo_mz,
         ion_types,
     )

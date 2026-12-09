@@ -596,6 +596,7 @@ where
                 sequence: &p.seq,
                 charge: p.charge,
                 spectrum: &lucxor_specs[sidx],
+                terminal_mods: target.uses_exact_other_mods(),
             }),
             PrepareOutcome::Error => None,
         })

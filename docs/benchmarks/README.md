@@ -341,9 +341,9 @@ Other notes:
 - The biological sets have no truth; their numbers are agreement with the search engines.
 - The synthetic phospho-Y and K pools have 2-3 runs each, so their bootstrap intervals are rough.
 - Only singly modified PSMs (one event of the class) are evaluated.
-- All sets are label-free. `--score lucxor` trains its model without N- and C-terminal
-  modifications but scores PTM-table classes with them, so it should not be used on data with
-  terminal labels (TMT, iTRAQ, N-terminal dimethyl) until this is fixed; such data were not tested.
+- All sets are label-free. `--score lucxor` applies N- and C-terminal modifications in model
+  training and scoring alike, but no data with terminal labels (TMT, iTRAQ, N-terminal dimethyl)
+  were tested.
 - With heavy SILAC labels on K, every K counts as already modified and `--score lucxor` leaves the
   K classes unscored; no SILAC data were tested.
 - The citrullination class (UNIMOD:7) lists R only. A deamidation on N or Q is never moved to R,

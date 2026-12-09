@@ -592,6 +592,7 @@ impl PreparedBackbone {
 #[allow(clippy::too_many_arguments)]
 fn emit_training_series(
     is_b: bool,
+    start_mass: f64,
     masses: &[f64],
     flat_losses: &[(&'static str, f64)],
     loss_ends: &[usize],
@@ -602,7 +603,7 @@ fn emit_training_series(
 ) {
     let len = masses.len();
     active.clear();
-    let mut acc = if is_b { 0.0 } else { WATER_MASS };
+    let mut acc = start_mass;
     for k in 1..len {
         let idx = if is_b { k - 1 } else { len - k };
         acc += masses[idx];
@@ -626,10 +627,14 @@ fn emit_training_series(
     }
 }
 
+/// Fragment ions of the LucXor model training. With `terminal_mods` the b ions carry the
+/// N-terminal modifications and the y ions the C-terminal ones; without it terminal
+/// modifications are ignored.
 pub fn fill_lucxor_training_ions(
     seq: &PeptideSequence,
     max_charge: i32,
     min_mz: f64,
+    terminal_mods: bool,
     theo_mz: &mut Vec<f64>,
     ion_types: &mut Vec<u8>,
 ) -> Result<(), ChemistryError> {
@@ -641,10 +646,19 @@ pub fn fill_lucxor_training_ions(
         return Ok(());
     }
     let (masses, flat_losses, loss_ends) = collect_residue_masses_and_losses(seq, true)?;
+    let (nterm_mass, cterm_mass) = if terminal_mods {
+        (
+            terminal_mass(seq.nterm_mods.iter().chain(seq.global_nterm_mods()))?,
+            terminal_mass(seq.cterm_mods.iter().chain(seq.global_cterm_mods()))?,
+        )
+    } else {
+        (0.0, 0.0)
+    };
     let mut active = LossSet::new();
 
     emit_training_series(
         false,
+        WATER_MASS + cterm_mass,
         &masses,
         &flat_losses,
         &loss_ends,
@@ -658,6 +672,7 @@ pub fn fill_lucxor_training_ions(
 
     emit_training_series(
         true,
+        nterm_mass,
         &masses,
         &flat_losses,
         &loss_ends,
@@ -748,12 +763,40 @@ mod tests {
     }
 
     #[test]
+    fn training_ions_carry_terminal_modifications_on_request() {
+        let plain = PeptideSequence::parse("PEPTIDEK").unwrap();
+        let labeled = PeptideSequence::parse("[+229.162932]-PEPTIDEK-[+0.984016]").unwrap();
+        let ions = |seq: &PeptideSequence, terminal_mods: bool| {
+            let mut theo_mz = Vec::new();
+            let mut ion_types = Vec::new();
+            fill_lucxor_training_ions(seq, 1, 0.0, terminal_mods, &mut theo_mz, &mut ion_types)
+                .unwrap();
+            (theo_mz, ion_types)
+        };
+        let (plain_mz, plain_types) = ions(&plain, true);
+        let (ignored_mz, _) = ions(&labeled, false);
+        assert_eq!(ignored_mz, plain_mz);
+
+        let (shifted_mz, shifted_types) = ions(&labeled, true);
+        assert_eq!(shifted_types, plain_types);
+        assert_eq!(shifted_mz.len(), plain_mz.len());
+        for ((&got, &base), &kind) in shifted_mz.iter().zip(&plain_mz).zip(&plain_types) {
+            let shift = if kind == b'b' { 229.162932 } else { 0.984016 };
+            assert!(
+                (got - base - shift).abs() < 1e-9,
+                "{kind}: got {got}, expected {}",
+                base + shift
+            );
+        }
+    }
+
+    #[test]
     fn test_fast_ion_generators_match_reference_spectrum() {
         let seq =
             PeptideSequence::from_openms("(Acetyl)AM(Oxidation)SY(Phospho)T(Phospho)K").unwrap();
         let mut theo_mz = Vec::new();
         let mut ion_types = Vec::new();
-        fill_lucxor_training_ions(&seq, 2, 150.0, &mut theo_mz, &mut ion_types).unwrap();
+        fill_lucxor_training_ions(&seq, 2, 150.0, false, &mut theo_mz, &mut ion_types).unwrap();
 
         let ref_ions = generate_theoretical_spectrum(
             &seq.without_terminal_mods(),
