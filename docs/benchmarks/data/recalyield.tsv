@@ -1,0 +1,37 @@
+set	seed	ranking	true_flr	correct	correct_lo	correct_hi
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR (ties: local FLR, search q)	0.01	34677	30499.0	39948.55
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR (ties: local FLR, search q)	0.05	35556	31241.925	41453.5
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR (ties: local FLR, search q)	0.1	36851	32169.0	42378.0
+kit phospho-Y pool, correct sites at fixed true FLR	7	scaled global FLR, same order	0.01	34677	29826.6	40043.275
+kit phospho-Y pool, correct sites at fixed true FLR	7	scaled global FLR, same order	0.05	35556	30856.825	41091.15
+kit phospho-Y pool, correct sites at fixed true FLR	7	scaled global FLR, same order	0.1	36851	31679.45	42529.875
+kit phospho-Y pool, correct sites at fixed true FLR	7	LucXor score (as in the earlier comparison)	0.01	34692	29965.3	39674.6
+kit phospho-Y pool, correct sites at fixed true FLR	7	LucXor score (as in the earlier comparison)	0.05	35573	30770.975	41700.64999999999
+kit phospho-Y pool, correct sites at fixed true FLR	7	LucXor score (as in the earlier comparison)	0.1	36851	31677.05	42219.175
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR, ties by LucXor score	0.01	34692	29962.6	39971.625
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR, ties by LucXor score	0.05	35573	30951.625	41158.09999999999
+kit phospho-Y pool, correct sites at fixed true FLR	7	native global FLR, ties by LucXor score	0.1	36851	31624.075	42359.775
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR (ties: local FLR, search q)	0.01	34677	30049.225	39959.925
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR (ties: local FLR, search q)	0.05	35556	31159.4	40769.025
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR (ties: local FLR, search q)	0.1	36851	31985.875	41912.925
+kit phospho-Y pool, correct sites at fixed true FLR	11	scaled global FLR, same order	0.01	34677	29299.375	39445.925
+kit phospho-Y pool, correct sites at fixed true FLR	11	scaled global FLR, same order	0.05	35556	30413.425	40536.225
+kit phospho-Y pool, correct sites at fixed true FLR	11	scaled global FLR, same order	0.1	36851	31257.25	42049.79999999999
+kit phospho-Y pool, correct sites at fixed true FLR	11	LucXor score (as in the earlier comparison)	0.01	34692	29282.3	40476.75
+kit phospho-Y pool, correct sites at fixed true FLR	11	LucXor score (as in the earlier comparison)	0.05	35573	30375.975	42132.525
+kit phospho-Y pool, correct sites at fixed true FLR	11	LucXor score (as in the earlier comparison)	0.1	36851	31659.0	43039.325
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR, ties by LucXor score	0.01	34692	29782.675	40010.0
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR, ties by LucXor score	0.05	35573	30485.2	41367.45
+kit phospho-Y pool, correct sites at fixed true FLR	11	native global FLR, ties by LucXor score	0.1	36851	31501.325	42187.95
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR (ties: local FLR, search q)	0.01	34677	29653.375	40737.99999999999
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR (ties: local FLR, search q)	0.05	35556	30805.225	42472.875
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR (ties: local FLR, search q)	0.1	36851	31861.8	42967.575
+kit phospho-Y pool, correct sites at fixed true FLR	13	scaled global FLR, same order	0.01	34677	29644.575	40317.65
+kit phospho-Y pool, correct sites at fixed true FLR	13	scaled global FLR, same order	0.05	35556	30655.8	41878.57499999999
+kit phospho-Y pool, correct sites at fixed true FLR	13	scaled global FLR, same order	0.1	36851	31454.925	43029.1
+kit phospho-Y pool, correct sites at fixed true FLR	13	LucXor score (as in the earlier comparison)	0.01	34692	29413.75	40311.225
+kit phospho-Y pool, correct sites at fixed true FLR	13	LucXor score (as in the earlier comparison)	0.05	35573	30404.6	41956.55
+kit phospho-Y pool, correct sites at fixed true FLR	13	LucXor score (as in the earlier comparison)	0.1	36851	31250.575	42673.3
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR, ties by LucXor score	0.01	34692	29743.575	40631.475
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR, ties by LucXor score	0.05	35573	30751.95	42521.2
+kit phospho-Y pool, correct sites at fixed true FLR	13	native global FLR, ties by LucXor score	0.1	36851	31923.45	43035.95

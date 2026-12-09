@@ -358,6 +358,72 @@ across seeds, and the starved-run fit improves on the own-run fit in every seed.
 was rejected: it replaces the fit of runs that have enough PSMs for their own, and its mean absolute difference
 (0.52-0.54) is larger than that of the own-run fit.
 
+### Recalibrating the phospho `lucxor` FLR (not adopted)
+
+The FLR of `onsite lucxor` is conservative on synthetic phospho-Y: the estimated error is above the
+observed error and the curve stops at a global FLR of 1.59 %. The question was whether a change of
+the FLR columns alone (no change of the localization, no change of the search) makes the estimate
+agree with the observed error, and whether that recovers correct sites at a fixed true FLR.
+It does not do so in a form that can be shipped; no code was changed.
+
+Data: the synthetic phospho-Y pool of PXD009449 searched for S/T/Y phosphorylation and methionine
+oxidation (39,875 PSMs with at least two candidate sites, 2 runs); the reference site is the site
+most frequently reported by the search engines other than onsite for the sequence (87 peptide
+sequences have one). The independent units are these peptides, about a hundred from one dataset, so every interval below is
+wide. Runs are the unit of the held-out split and of the bootstrap (200 resamples, 95 % intervals);
+three split seeds (7, 11, 13) are reported, and a conclusion is drawn only where the seeds agree.
+Estimate and observed error are as in the table of the previous sections (mean local FLR of the
+PSMs passing a global FLR threshold against the share of those PSMs whose top site is not the
+reference); the gap is estimated minus observed, in percentage points, with its bootstrap interval
+([`data/recalibration.tsv`](data/recalibration.tsv)).
+
+| FLR | Global FLR <= | Passing | Estimated % | Observed % (95 %) | Estimated - observed, pp (95 %) |
+|---|---:|---:|---:|---|---|
+| `onsite lucxor`, as shipped | 0.01 | 28,585 | 0.30 | 0.09 (0.04-0.17) | +0.21 (+0.11 to +0.30) |
+| `onsite lucxor`, as shipped | 0.05 and 0.10 | 34,966 | 1.59 | 0.87 (0.45-1.38) | +0.72 (+0.32 to +1.16) |
+| Ratio scaled by wrong over decoy placements (as in `localize --score lucxor`) | 0.01 | 34,861 | 0.34 | 0.76 (0.36-1.24) | -0.42 (-0.84 to -0.07) |
+| Ratio scaled by wrong over decoy placements (as in `localize --score lucxor`) | 0.05 and 0.10 | 34,966 | 0.36 | 0.87 (0.43-1.38) | -0.50 (-0.96 to -0.13) |
+| One fitted scale factor, held-out by run | 0.01 | 33,047 | 0.37 | 0.32 (0.13-0.59) | +0.04 (-0.21 to +0.23) |
+| One fitted scale factor, held-out by run | 0.05 and 0.10 | 34,966 | 0.88 | 0.87 (0.47-1.42) | +0.01 (-0.41 to +0.33) |
+| Isotonic map of the estimate, held-out by run | 0.01 / 0.05 / 0.10 | 24,976 / 29,239 / 31,402 | 0.07 / 0.24 / 0.32 | 0.12 / 0.23 / 0.27 | -0.04 / +0.01 / +0.04 (all intervals include 0) |
+
+Values are those of seed 7; the other seeds have the same point values and interval ends within
+0.1 percentage points ([`data/recalibration.tsv`](data/recalibration.tsv) has all three).
+
+- As shipped, the estimate is above the observed error and the intervals of the gap exclude 0. A block of
+  4,909 PSMs has global FLR exactly 1.0 (55 % of them have a wrong top site), so global FLR
+  thresholds of 0.05 and 0.10 select the same 34,966 PSMs and the curve cannot reach the nominal
+  levels.
+- The scaling of `localize --score lucxor` (wrong over decoy placements) over-corrects on this
+  set: the estimate falls to 0.34-0.36 % while 0.76-0.87 % of the passing PSMs are wrong, and the
+  gap intervals exclude 0 on the other side. It is not a principled fix for the phospho command.
+- A single scale factor on the decoy-to-real ratio, fitted on the training runs (0.54, from 0.544
+  and 0.554 on the two held-out folds; 0.50-0.53 when the split is by peptide sequence), brings
+  the estimate onto the observed error with gap intervals that include 0 in all three seeds. An
+  isotonic map fitted the same way also does, and passes fewer PSMs at each threshold.
+  Both are fitted to the labelled set they are evaluated on (by held-out runs), which is a
+  property of one synthetic dataset.
+- The scale factor is not stable across PSM selections of the same data. On the phospho-Y hard set
+  of the benchmark (the same raw files, a different PSM selection; bootstrap over sequence
+  clusters, three seeds), the factor that would match the observed error is 0.52 at a global FLR of
+  0.01 (95 % 0.13-1.18) and 1.53 at 0.05 (0.42-2.82), with the estimate 0.78 % against 0.41 %
+  observed at 0.01 and 1.38 % against 2.12 % (0.44-4.97) at 0.05
+  ([`data/recalibration.tsv`](data/recalibration.tsv), set "benchmark"). At 0.05 the shipped
+  estimate is below the observed error, the opposite direction to the kit pool.
+
+Correct sites at a fixed true FLR ([`data/recalyield.tsv`](data/recalyield.tsv)): ranking the PSMs
+by the shipped global FLR (ties broken by local FLR and then by the search score) gives 34,677,
+35,556 and 36,851 correct sites at true FLR 1, 5 and 10 % (bootstrap 95 % intervals about
+29,700-40,700 at 1 %). Any recalibration that is a monotone function of the global FLR keeps this
+order, so the counts are identical by construction (the scaled estimate is listed as "same order");
+breaking the ties by the LucXor score changes the counts by +15, +17 and 0. A recalibrated FLR
+therefore reports the error honestly but does not recover correct sites.
+
+Verdict: the phospho `lucxor` FLR was left as it is. The only variants that agree with the observed
+error use a constant fitted on this one dataset, the constant has no derivation, it moves with the
+PSM selection, and the yield at equal true FLR does not change. A larger and independent set of
+synthetic phospho peptides would be needed to fit such a constant.
+
 ### Agreement between algorithms (phospho-Y)
 
 ![Pairwise agreement on phospho-Y](img/agreement.png)
@@ -467,7 +533,7 @@ Other notes:
 - [`data/`](data/): `counts.tsv` (PSMs per class), `coverage_top1.tsv` (outcomes),
   `tiers.tsv` (accuracy by score bin), `flr_honesty.tsv` (FLR estimate vs observed error; for the
   supplement rows `threshold` is the probability and `estimated_flr` the decoy-residue estimate),
-  `agreement.tsv`, `cost.tsv`, `pooling.tsv` and `heldout.tsv` (FLR pooled over runs, in-sample and held-out), `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
+  `agreement.tsv`, `cost.tsv`, `pooling.tsv` and `heldout.tsv` (FLR pooled over runs, in-sample and held-out), `recalibration.tsv` and `recalyield.tsv` (phospho `lucxor` FLR recalibration), `bootstrap.tsv` (95 % intervals; `<algo>_accuracy` uses the
   accuracy definition above), `determinism.tsv` (PSMs with the same result with 1 and 4 threads).
 - [`plots.py`](plots.py): `python3 plots.py` writes the figures in [`img/`](img/) (PNG at 200 dpi
   and SVG; needs matplotlib and numpy).
