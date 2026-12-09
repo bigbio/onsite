@@ -103,8 +103,9 @@ pub(crate) struct LocalizeArgs {
     /// Site scoring written to the output.
     #[arg(long = "score", value_enum, default_value_t = ScoreArg::Phosphors)]
     pub score: ScoreArg,
-    /// `--score lucxor`: PSMs of a class needed per charge state to fit its model; classes
-    /// with fewer are skipped.
+    /// `--score lucxor`: PSMs of a class needed per charge state to fit its model; charge
+    /// states with fewer use the model of the nearest charge, and a class where none reaches
+    /// the minimum is fitted on all its PSMs together (skipped when these are fewer too).
     #[arg(
         long = "min-psms-model",
         alias = "min-num-psms-model",
@@ -114,6 +115,11 @@ pub(crate) struct LocalizeArgs {
     /// `--score lucxor`: score a PSM must pass to train the model (default from the score type).
     #[arg(long = "modeling-score-threshold")]
     pub modeling_score_threshold: Option<f64>,
+    /// `--score lucxor`: fit one model on the PSMs of all charge states instead of one per
+    /// charge state. Without it a pooled model is also fitted when no charge state has
+    /// `--min-psms-model` training PSMs of its own.
+    #[arg(long = "disable-split-by-charge", default_value_t = false)]
+    pub disable_split_by_charge: bool,
 }
 
 /// The fragmentation of `activation`. ETD and EThcD are refused: localize scores b/y ions only.
@@ -147,6 +153,7 @@ fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error
         max_num_perm: args.max_num_perm,
         modeling_score_threshold: args.modeling_score_threshold,
         min_num_psms_model: args.min_psms_model,
+        disable_split_by_charge: args.disable_split_by_charge,
         ..Default::default()
     })
 }

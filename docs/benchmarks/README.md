@@ -158,10 +158,16 @@ same denominator.
   synthetic citrullination runs (151 hard PSMs), 12 of the 22 biological citrullination runs
   (234 hard PSMs, 41 % of the set) and 1 of the 17 GG-K runs (5 hard PSMs). The log names the
   class and the reason; `localize` without `--score` scores these PSMs. The minimum applies per
-  charge state: in 6 of the 12 skipped biological citrullination runs the charge states together
-  had 50 or more training PSMs, and `localize` has no option to pool charges. On biological
-  citrullination this puts `--score lucxor` at 58.9 % (40.6 % not scored), although 340 of the
-  343 PSMs it scores agree with the engines.
+  charge state, and the table above was measured when a class with no charge state at the minimum
+  was skipped: in 6 of the 12 skipped biological citrullination runs the charge states together
+  had 50 or more training PSMs. `localize --score lucxor` now fits one model on all PSMs of the
+  class in that case (and with `--disable-split-by-charge` always). Rerun on the same inputs, 11
+  of the 68 synthetic and 6 of the 22 biological citrullination runs are still skipped (fewer than
+  50 training PSMs in total). Biological citrullination goes from 340 correct, 0 wrong, 3 ties,
+  234 not scored (58.9 %) to 485 correct, 0 wrong, 4 ties, 88 not scored (84.1 %); synthetic
+  citrullination from 20,164 / 1,277 / 776 / 131 (90.2 %) to 20,226 / 1,282 / 779 / 61 (90.5 %).
+  The other classes are unchanged. The intervals, tiers and FLR tables on this page were not
+  recomputed for this rerun.
 
 ### Accuracy by the algorithm's own score
 

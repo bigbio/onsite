@@ -495,50 +495,43 @@ impl LucXorModel {
 
         let mut rng = SimpleRng::new(config.seed);
 
-        if config.disable_split_by_charge {
-            let Some(model) = fit_group_model(0, &valid_samples, config, &mut rng) else {
-                return Err(format!(
-                    "Insufficient usable PSMs with training peaks for model training (need at least {})",
-                    config.min_num_psms_model
-                ));
-            };
-            return Ok(Self {
-                method: config.fragment_method,
-                global_model: Some(model),
-                charge_models: BTreeMap::new(),
-            });
-        }
-
-        let mut groups: BTreeMap<i32, Vec<&TrainingSample<'_>>> = BTreeMap::new();
-        for s in valid_samples {
-            groups.entry(s.charge).or_default().push(s);
-        }
-        groups.retain(|_, v| v.len() >= config.min_num_psms_model);
-        if groups.is_empty() {
-            return Err(format!(
-                "No charge states have sufficient PSMs for modeling (minimum {} per charge required)",
-                config.min_num_psms_model
-            ));
-        }
-
-        let mut charge_models = BTreeMap::new();
-        for (charge, group) in groups {
-            if let Some(model) = fit_group_model(charge, &group, config, &mut rng) {
-                charge_models.insert(charge, model);
+        if !config.disable_split_by_charge {
+            let mut groups: BTreeMap<i32, Vec<&TrainingSample<'_>>> = BTreeMap::new();
+            for s in &valid_samples {
+                groups.entry(s.charge).or_default().push(*s);
             }
+            groups.retain(|_, v| v.len() >= config.min_num_psms_model);
+            let mut charge_models = BTreeMap::new();
+            for (charge, group) in groups {
+                if let Some(model) = fit_group_model(charge, &group, config, &mut rng) {
+                    charge_models.insert(charge, model);
+                }
+            }
+            if !charge_models.is_empty() {
+                return Ok(Self {
+                    method: config.fragment_method,
+                    global_model: None,
+                    charge_models,
+                });
+            }
+            log::info!(
+                target: "lucxor",
+                "no charge state has {} usable training PSMs; fitting one model on all {} PSMs",
+                config.min_num_psms_model,
+                valid_samples.len()
+            );
         }
 
-        if charge_models.is_empty() {
+        let Some(model) = fit_group_model(0, &valid_samples, config, &mut rng) else {
             return Err(format!(
-                "No charge states have sufficient usable PSMs with peaks for modeling (minimum {} per charge required)",
+                "Insufficient usable PSMs with training peaks for model training (need at least {})",
                 config.min_num_psms_model
             ));
-        }
-
+        };
         Ok(Self {
             method: config.fragment_method,
-            global_model: None,
-            charge_models,
+            global_model: Some(model),
+            charge_models: BTreeMap::new(),
         })
     }
 

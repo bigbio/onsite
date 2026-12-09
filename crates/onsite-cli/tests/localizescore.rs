@@ -589,3 +589,39 @@ fn a_table_without_pep_reports_it() {
         .iter()
         .all(|s| !s.score_name.starts_with("onsite_lucxor")))));
 }
+
+fn lucxor_scored(rows: &[(String, Vec<ModificationCandidate>)]) -> usize {
+    rows.iter()
+        .filter(|(_, cands)| {
+            cands.iter().any(|c| {
+                c.scores
+                    .iter()
+                    .any(|s| s.score_name == "onsite_lucxor_delta")
+            })
+        })
+        .count()
+}
+
+#[test]
+fn a_pooled_model_is_fitted_when_no_charge_state_has_enough_psms() {
+    let (ok, stderr, _) = localize_rows("splitall", &rep1_rows(), true, &LUCXOR_ARGS);
+    assert!(ok, "{stderr}");
+    let trained = training_psms(&stderr).to_string();
+    let split_args = [
+        "--score",
+        "lucxor",
+        "--min-psms-model",
+        trained.as_str(),
+        "--modeling-score-threshold",
+        "0.5",
+    ];
+    let (ok, stderr, split) = localize_rows("splitmin", &rep1_rows(), true, &split_args);
+    assert!(ok, "{stderr}");
+    assert_eq!(training_psms(&stderr).to_string(), trained, "{stderr}");
+    let mut pooled_args = split_args.to_vec();
+    pooled_args.push("--disable-split-by-charge");
+    let (ok, stderr, pooled) = localize_rows("splitoff", &rep1_rows(), true, &pooled_args);
+    assert!(ok, "{stderr}");
+    assert!(lucxor_scored(&split) > 0, "{stderr}");
+    assert_eq!(to_tsv(&split), to_tsv(&pooled));
+}
