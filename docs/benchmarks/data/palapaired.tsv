@@ -1,7 +1,7 @@
 variant	nominal_flr	difference_seed7	lo_seed7	hi_seed7	difference_seed11	lo_seed11	hi_seed11	difference_seed13	lo_seed13	hi_seed13
-pAla, claim = tool top site, minus native LucXor FLR order (search STY and M, tool top site)	0.0	-658.0	-1464.4	-36.9	-658.0	-1626.0	-4.7	-658.0	-1537.5	-19.8
-pAla, claim = search-assigned site, minus comparator (search STY and M, search-assigned site, LucXor score)	0.0	-1028.0	-1813.4	193.0	-1028.0	-1917.4	198.1	-1028.0	-1868.0	226.0
-pAla, claim = tool top site, minus native LucXor FLR order (search STY and M, tool top site)	0.0	-861.0	-1591.4	634.0	-861.0	-1615.9	755.1	-861.0	-1773.2	941.7
-pAla, claim = search-assigned site, minus comparator (search STY and M, search-assigned site, LucXor score)	0.0	-612.0	-1045.1	-79.8	-612.0	-1034.0	-82.9	-612.0	-1068.0	-7.0
+pAla, claim = tool top site, minus native LucXor FLR order (search STY and M, tool top site)	0.01	-658.0	-1464.4	-36.9	-658.0	-1626.0	-4.7	-658.0	-1537.5	-19.8
+pAla, claim = search-assigned site, minus comparator (search STY and M, search-assigned site, LucXor score)	0.01	-1028.0	-1813.4	193.0	-1028.0	-1917.4	198.1	-1028.0	-1868.0	226.0
+pAla, claim = tool top site, minus native LucXor FLR order (search STY and M, tool top site)	0.05	-861.0	-1591.4	634.0	-861.0	-1615.9	755.1	-861.0	-1773.2	941.7
+pAla, claim = search-assigned site, minus comparator (search STY and M, search-assigned site, LucXor score)	0.05	-612.0	-1045.1	-79.8	-612.0	-1034.0	-82.9	-612.0	-1068.0	-7.0
 pAla, claim = tool top site, minus native LucXor FLR order (search STY and M, tool top site)	0.1	-566.0	-1344.1	29.0	-566.0	-1516.5	53.0	-566.0	-1447.2	27.0
 pAla, claim = search-assigned site, minus comparator (search STY and M, search-assigned site, LucXor score)	0.1	-630.0	-1066.0	-236.9	-630.0	-1070.0	-211.9	-630.0	-1129.0	-211.9

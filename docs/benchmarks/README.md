@@ -3,16 +3,22 @@
 This page measures how well `onsite localize` places a modification on the right residue for
 classes other than serine/threonine/tyrosine phosphorylation, and compares it with the phospho
 commands (`ascore`, `phosphors`, `lucxor`) where they can run on the same PSMs. It is
-descriptive: no algorithm had to pass a threshold, and nothing was tuned after the numbers were
-seen. The evaluation plan (datasets, PSM selection, truth, metrics, bins) was fixed before the
-first run; the deviations from it are listed under [Deviations](#deviations-from-the-plan).
+descriptive: no algorithm had to pass a threshold. The evaluation plan (datasets, PSM selection,
+truth, metrics, bins) was fixed before the first run; the deviations from it are listed under
+[Deviations](#deviations-from-the-plan). Later changes to `localize --score lucxor` (y1 and a
+minimum m/z of 100, the scaling of the decoy-to-real ratio, the FLR pooled over runs) were chosen
+on these same sets, so their before/after numbers below are measured on the data they were
+chosen on, not on independent data.
 
 **Recommended FLR.** Use the native LucXor FLR: `onsite lucxor` for phospho and
 `onsite localize --score lucxor` for the classes of the PTM table, without phospho-alanine (pAla)
 decoys in the search or in the estimate. Both fit the FLR from the delta scores of real and decoy
 placements of the LucXor model `[cite:fermin2013_luciphor]`, `[cite:fermin2015_luciphor2]`. On the
 synthetic phospho-Y peptides of PXD009449 (about 99 independent peptides, one dataset) the native
-FLR was conservative (estimated 1.59 %, observed 0.87 % at the end of its curve), while search-level
+FLR estimate was above the observed error (estimated 1.59 %, observed 0.87 % at the end of its
+curve); on the benchmark hard set of the same raw files (another PSM selection) it was above at a
+global FLR of 0.01 (0.78 % against 0.41 %) and below at 0.05 (1.38 % against 2.12 %, interval
+0.44-4.97 %), so it is not shown to be conservative in general. Search-level
 pAla `[cite:ramsbottom2022_ptm_flr]` had an optimistic point estimate at a nominal 5 % (estimated 3.85 %,
 observed 6.85 % for the LucXor top site) and, because phosphorylation of alanine takes PSMs from the real
 sites, cost identifications (11.9 % fewer peptide sequences, 2.8 % fewer PSMs with a phosphorylated S, T
@@ -293,10 +299,10 @@ ranked by the all-placement delta: [`data/flr_calibration.tsv`](data/flr_calibra
   5.88 % at 0.05 against 3.81 %). After scaling the estimate is inside the observed interval at
   0.10 and just below it at 0.05 (4.27 against 4.35-5.88 %), and still low at 0.01 (0.75 against
   2.35 %).
-- On the synthetic classes, 4 of the 15 class-threshold pairs have the estimate inside the observed
-  interval after scaling and none before; the mean absolute difference between estimated and
-  observed is 0.32 percentage points after and 0.52 before. On the biological sets the observed
-  error is agreement with the reference, not accuracy.
+- On the synthetic classes the mean absolute difference between estimated and observed error over
+  the 15 class-threshold pairs is 0.32 percentage points after scaling and 0.52 before. (How many
+  pairs fall inside the observed interval depends on the bootstrap seed, so that count is not
+  used.) On the biological sets the observed error is agreement with the reference, not accuracy.
 - PSMs without `A` (31-43 % of the hard PSMs per class) are not worse than the rest: among PSMs at
   global FLR 0.05 or below the observed error (after scaling) is 4.93 % without `A` and 5.22 % with `A` for synthetic citrullination, 0.35 and 0.53 % for
   GG-K, 0.35 and 0.40 % for methyl-K, 0.07 and 0.19 % for acetyl-K, 0.03 and 0.05 % for phospho-Y.
@@ -377,8 +383,9 @@ was rejected: it replaces the fit of runs that have enough PSMs for their own, a
 
 ### Recalibrating the phospho `lucxor` FLR (not adopted)
 
-The FLR of `onsite lucxor` is conservative on synthetic phospho-Y: the estimated error is above the
-observed error and the curve stops at a global FLR of 1.59 %. The question was whether a change of
+On the synthetic phospho-Y set below, the FLR of `onsite lucxor` is above the observed error and
+the curve stops at a global FLR of 1.59 %; on the benchmark hard set of the same raw files it is
+below the observed error at 0.05 (last rows of the data file). The question was whether a change of
 the FLR columns alone (no change of the localization, no change of the search) makes the estimate
 agree with the observed error, and whether that recovers correct sites at a fixed true FLR.
 It does not do so in a form that can be shipped; no code was changed.
@@ -387,7 +394,9 @@ Data: the synthetic phospho-Y pool of PXD009449 searched for S/T/Y phosphorylati
 oxidation (39,875 PSMs with at least two candidate sites, 2 runs); the reference site is the site
 most frequently reported by the search engines other than onsite for the sequence (87 peptide
 sequences have one). The independent units are these peptides, about a hundred from one dataset, so every interval below is
-wide. Runs are the unit of the held-out split and of the bootstrap (200 resamples, 95 % intervals);
+wide. Runs (2 directions) and peptide sequences (random halves) are the units of the held-out
+split; the bootstrap resamples peptide sequences (200 resamples, 95 % intervals), because 2 runs
+are too few to resample;
 three split seeds (7, 11, 13) are reported, and a conclusion is drawn only where the seeds agree.
 Estimate and observed error are as in the table of the previous sections (mean local FLR of the
 PSMs passing a global FLR threshold against the share of those PSMs whose top site is not the
@@ -506,8 +515,10 @@ sequences against 420 (-11.9 %), and 1,058 PSMs (1.6 %) with the phosphorylation
 
 What this does and does not show:
 
-- The native LucXor FLR is conservative on this set: the estimate is above the observed error at
-  every threshold and the intervals of the gap exclude 0.
+- The native LucXor FLR is conservative on this PSM selection: the estimate is above the observed
+  error at every threshold and the intervals of the gap exclude 0. On the benchmark hard set of the
+  same raw files it is not (estimate below the observed error at 0.05; see the recalibration
+  section).
 - The search-level pAla estimate is below the observed error at every threshold (0.51 against 1.92,
   3.85 against 6.85, 0.14 against 0.61, 3.61 against 4.80). With this sample the 95 % interval of
   observed minus estimated includes 0 in every row except row 6 (+0.08 to +3.52 percentage points,
@@ -578,14 +589,16 @@ compared. Phospho LucXor output with four threads is also pinned byte for byte b
 
 | Class | `localize` | `localize --score lucxor` |
 |---|---|---|
-| Phospho (measured on Y) | gap >= 20 dB (98.9-100 % correct on phospho-Y) | local FLR < 0.01 (99.99 %); global FLR estimate conservative (0.14 % estimated, 0.04 % observed) |
+| Phospho (measured on Y) | gap >= 20 dB (98.9-100 % correct on phospho-Y) | local FLR < 0.01 (99.99 %); global FLR estimate above the observed error (0.14 % estimated, 0.04 % observed) |
 | Acetyl-K, GG-K | gap >= 40 dB (99.8-100 %); 20-40 dB is 95.6-97.1 % | local FLR < 0.01 (99.7-99.9 %); global FLR estimate below the observed error (0.00 and 0.02 % against 0.14 and 0.46 %), both observed errors below 0.5 % |
 | Methyl-K, methyl-K/R | gap >= 40 dB (99.3-100 %) | local FLR < 0.01 (100 %); global FLR estimate honest |
 | Citrullination | gap >= 80 dB (99.4-99.9 % on synthetic peptides, 99.0-100 % agreement on the biological set) | do not use its FLR: observed error 2.4 % at a global FLR of 0.01 and 5.1 % at 0.05 against estimates of 0.75 and 4.27 %; runs with fewer than 2 decoy PSMs get FLR 1.0 when alone (several runs in one call pool them) and runs with few training PSMs no score |
 
 In short: filter `localize` output on the `onsite_site_delta` gap, or report the native LucXor FLR
-of `localize --score lucxor` for the classes where the table above shows it calibrated or
-conservative (phospho-Y, acetyl-K, methyl, GG-K), not for citrullination.
+of `localize --score lucxor` for the classes where the table above shows the estimate at or above
+the observed error (phospho-Y, methyl). For acetyl-K and GG-K the estimate is below the observed
+error (both observed errors below 0.5 %), so check a cutoff on your data; do not use it for
+citrullination.
 
 Other notes:
 
