@@ -425,6 +425,24 @@ mod tests {
     }
 
     #[test]
+    fn succinyl_and_lactyl_lysine_rows_carry_their_unimod_masses() {
+        let table = PtmTable::embedded().unwrap();
+        for (unimod, name, formula, mass) in [
+            (64, "Succinyl", "C4H4O3", 100.016044),
+            (2114, "Lactylation", "C3H4O2", 72.021129),
+        ] {
+            let rule = table.get(unimod).unwrap();
+            assert_eq!(rule.name, name);
+            assert!((rule.mass() - mass).abs() < 1e-9, "{name}: {}", rule.mass());
+            assert!((rule.mass() - formula_mono_mass(formula).unwrap()).abs() < 1e-6);
+            assert_eq!(rule.sites.len(), 1);
+            assert!(rule.is_target_residue(b'K'));
+            assert_eq!(rule.decoy, DecoyPolicy::Residues(vec![b'A']));
+            assert!(!rule.is_labile_under("HCD"));
+        }
+    }
+
+    #[test]
     fn diagnostic_ions_are_protonated_formula_masses() {
         let table = PtmTable::embedded().unwrap();
         let acetyl = table.get(1).unwrap();

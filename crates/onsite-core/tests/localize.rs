@@ -91,6 +91,26 @@ fn the_true_acetyl_site_wins_on_its_own_fragment_ladder() {
 }
 
 #[test]
+fn succinyl_and_lactyl_lysine_are_localized_from_the_ladder() {
+    for unimod in [64, 2114] {
+        let tag = format!("UNIMOD:{unimod}");
+        let spec = ladder_spectrum(&format!("AGK[{tag}]PEPTIDEKR"), 2, &[]);
+        let wrong_label = PeptideSequence::parse(&format!("AGKPEPTIDEK[{tag}]R")).unwrap();
+        let res = localize(
+            &wrong_label,
+            &spec,
+            rule(unimod),
+            &LocalizeConfig::default(),
+        )
+        .unwrap();
+        assert!(res.ambiguous, "{tag}");
+        assert_eq!(res.sites, vec![2, 10], "{tag}");
+        assert_eq!(res.best_sites, vec![2], "{tag}");
+        assert!(res.probabilities[0] > 0.9, "{tag}: {:?}", res.probabilities);
+    }
+}
+
+#[test]
 fn monomethyl_on_k_or_r_is_localized_from_the_ladder() {
     let spec = ladder_spectrum("LPEK[UNIMOD:34]AGTDR", 2, &[]);
     let label = PeptideSequence::parse("LPEKAGTDR[UNIMOD:34]").unwrap();
