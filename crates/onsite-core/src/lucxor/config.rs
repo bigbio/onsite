@@ -33,6 +33,10 @@ pub struct LucXorConfig {
     pub min_delta_score: f64,
     pub seed: u64,
     pub disable_split_by_charge: bool,
+    /// With the split by charge, fit one model on all training PSMs when no charge state has
+    /// `min_num_psms_model` of them, instead of failing. Off for the phospho commands, whose
+    /// models follow LuciPHOr2; on for `localize` classes.
+    pub pool_when_no_charge_model: bool,
 }
 
 impl Default for LucXorConfig {
@@ -59,6 +63,7 @@ impl Default for LucXorConfig {
             min_delta_score: 0.1,
             seed: 42,
             disable_split_by_charge: false,
+            pool_when_no_charge_model: false,
         }
     }
 }

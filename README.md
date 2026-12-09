@@ -266,7 +266,7 @@ Accuracy per class, by score gap and by LucXor FLR, with the protocol and its li
 | `--disable-split-by-charge` | `false` | Fit one model on the PSMs of all charge states of a class instead of one per charge state |
 | `--modeling-score-threshold` | from the score type | Score a PSM must pass to train the model (`1 - PEP` for QPX tables; 0.95 by default) |
 
-`--min-psms-model` counts PSMs per charge state within each class: a charge state with fewer training PSMs gets no model of its own (its PSMs use the nearest charge's model). When no charge state of a class reaches the minimum, one model is fitted on all the class's training PSMs together, as with `--disable-split-by-charge`; the class is skipped only when these are fewer than the minimum too. Small inputs therefore get a pooled model rather than no scores.
+`--min-psms-model` counts PSMs per charge state within each class: a charge state with fewer training PSMs gets no model of its own (its PSMs use the nearest charge's model). When no charge state of a class reaches the minimum, one model is fitted on all the class's training PSMs together, as with `--disable-split-by-charge`; the class is skipped only when these are fewer than the minimum too. Small inputs therefore get a pooled model rather than no scores. `onsite lucxor` is unchanged: without `--disable-split-by-charge`, a run where no charge state reaches the minimum still fails, as in LuciPHOr2.
 
 | Candidate score | Meaning |
 |---|---|

@@ -154,6 +154,7 @@ fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error
         modeling_score_threshold: args.modeling_score_threshold,
         min_num_psms_model: args.min_psms_model,
         disable_split_by_charge: args.disable_split_by_charge,
+        pool_when_no_charge_model: true,
         ..Default::default()
     })
 }
