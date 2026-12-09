@@ -163,6 +163,7 @@ fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error
         modeling_score_threshold: args.modeling_score_threshold,
         min_num_psms_model: args.min_psms_model,
         disable_split_by_charge: args.disable_split_by_charge,
+        pool_when_no_charge_model: true,
         ..Default::default()
     })
 }
@@ -318,6 +319,43 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
             stats.parse_errors
         );
     }
+}
+
+/// Errors after the output is written when some PSMs had no spectrum or could not be parsed,
+/// so the run exits non-zero as the phospho commands do on scoring errors.
+fn check_unscored(
+    stats: &LocalizeRunStats,
+    id_file: &Path,
+    out: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if stats.missing_spectrum > 0 || stats.parse_errors > 0 {
+        return Err(format!(
+            "{} PSM(s) of {} had no spectrum and {} could not be parsed; partial output retained at {}",
+            stats.missing_spectrum,
+            id_file.display(),
+            stats.parse_errors,
+            out.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Indices of the target PSMs of `psms`; decoy PSMs (`is_decoy`) are passed through unchanged.
+/// Errors when every PSM is a decoy.
+fn target_rows(psms: &[PsmRecord], id_file: &Path) -> Result<Vec<usize>, String> {
+    let rows: Vec<usize> = (0..psms.len()).filter(|&i| !psms[i].is_decoy).collect();
+    if rows.is_empty() && !psms.is_empty() {
+        return Err(format!(
+            "{}: every PSM is a decoy; nothing to localize",
+            id_file.display()
+        ));
+    }
+    let decoys = psms.len() - rows.len();
+    if decoys > 0 {
+        log::info!(target: "input", "{decoys} decoy PSM(s) passed through unchanged");
+    }
+    Ok(rows)
 }
 
 /// Rows of `table` whose `run_file_name` is the run of `mzml` ([`run_stem`]). Errors when none
@@ -493,7 +531,7 @@ fn run_localize_qpx(
         t0.elapsed().as_secs_f64(),
         &out.display().to_string(),
     );
-    Ok(())
+    check_unscored(&stats, &args.id_file, &out)
 }
 
 /// Refuses spectra files that are the same run ([`run_stem`]).
@@ -554,20 +592,27 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
 
     let mut dataset = read_identifications(&args.id_file)?;
     log::info!(target: "input", "loaded {} PSMs from {}", dataset.psms.len(), args.id_file.display());
+    let selected = target_rows(&dataset.psms, &args.id_file)?;
+    let targets: Cow<[PsmRecord]> = if selected.len() == dataset.psms.len() {
+        Cow::Borrowed(&dataset.psms)
+    } else {
+        Cow::Owned(selected.iter().map(|&i| dataset.psms[i].clone()).collect())
+    };
     let t_run = Instant::now();
     let (locs, stats) = run_localize_batch(
-        &dataset.psms,
+        &targets,
         |p| store.find_spectrum(&p.spectrum_reference, p.scan),
         &rules,
         &config,
     );
     let lucxor_locs = run_lucxor(
-        &dataset.psms,
+        &targets,
         |p| store.find_spectrum(&p.spectrum_reference, p.scan),
         &rules,
         &args,
         lucxor.as_ref(),
     )?;
+    drop(targets);
     let score_secs = t_run.elapsed().as_secs_f64();
     let mut managed: Vec<String> = rules
         .iter()
@@ -578,10 +623,10 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
     }
     let managed_refs: Vec<&str> = managed.iter().map(String::as_str).collect();
     let mut psms = std::mem::take(&mut dataset.psms);
-    for ((psm, loc), lx) in psms.iter_mut().zip(locs.iter()).zip(lucxor_locs.iter()) {
+    for ((&i, loc), lx) in selected.iter().zip(locs.iter()).zip(lucxor_locs.iter()) {
         let mut metas = site_prob_metas(loc, &rules);
         metas.extend(lucxor_metas(lx, &rules));
-        psm.replace_managed_metas(&managed_refs, metas);
+        psms[i].replace_managed_metas(&managed_refs, metas);
     }
     let out = write_identifications(&args.out_file, &dataset, &psms)?;
     log_summary(
@@ -590,7 +635,7 @@ pub(crate) fn run_localize(args: LocalizeArgs) -> Result<(), Box<dyn std::error:
         t0.elapsed().as_secs_f64(),
         &out.display().to_string(),
     );
-    Ok(())
+    check_unscored(&stats, &args.id_file, &out)
 }
 
 #[cfg(test)]
