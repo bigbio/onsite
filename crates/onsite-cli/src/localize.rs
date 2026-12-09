@@ -2,6 +2,7 @@
 //! `modification_candidates` (QPX PSM input) or as per-PSM site probability metavalues.
 //! With `--score lucxor` the LucXor delta score, FLRs and site scores are added.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
