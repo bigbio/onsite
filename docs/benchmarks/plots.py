@@ -177,15 +177,14 @@ def tier_panels(algo, score, bins, stem, title, xlabel):
 
 def flr_calibration():
     """(c) LucXor-model FLR estimate against the observed error at global FLR <= 0.05."""
-    boot = {(r["class"], r["metric"]): r for r in read("bootstrap.tsv")}
     pts = []
-    for r in read("flr_honesty.tsv"):
-        if r["algo"] not in ("A3", "A5") or r["threshold"] != "0.05" or not r["observed_error"]:
+    for r in read("flr_calibration.tsv"):
+        if r["build"] != "after" or r["threshold"] != "0.05" or not r["observed"]:
             continue
-        b = boot.get((r["class"], f"{r['algo']}_obs_err_at_gflr05"))
-        lo = float(b["low"]) if b and b["low"] else None
-        hi = float(b["high"]) if b and b["high"] else None
-        pts.append((r["class"], r["algo"], float(r["estimated_flr"]), float(r["observed_error"]), lo, hi, int(r["n_pass"])))
+        algo = "A3" if r["score"] == "lucxor" else "A5"
+        lo = float(r["observed_lo"]) if r["observed_lo"] else None
+        hi = float(r["observed_hi"]) if r["observed_hi"] else None
+        pts.append((r["class"], algo, float(r["estimated"]), float(r["observed"]), lo, hi, int(r["passing_psms"])))
     fig, ax = plt.subplots(figsize=(6.4, 5.6))
     floor = 1e-4
     ax.plot([floor, 0.2], [floor, 0.2], color=TEXT2, linewidth=1, linestyle="--")
