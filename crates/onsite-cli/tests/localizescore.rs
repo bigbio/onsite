@@ -625,3 +625,16 @@ fn a_pooled_model_is_fitted_when_no_charge_state_has_enough_psms() {
     assert!(lucxor_scored(&split) > 0, "{stderr}");
     assert_eq!(to_tsv(&split), to_tsv(&pooled));
 }
+
+#[test]
+fn min_mz_must_be_finite_and_not_negative() {
+    for bad in ["--min-mz=-1", "--min-mz=NaN", "--min-mz=inf"] {
+        let (ok, stderr, _) =
+            localize_rows("minmz", &rep1_rows(), true, &["--score", "lucxor", bad]);
+        assert!(!ok, "{bad} was accepted");
+        assert!(
+            stderr.contains("--min-mz must be finite and >= 0"),
+            "{stderr}"
+        );
+    }
+}

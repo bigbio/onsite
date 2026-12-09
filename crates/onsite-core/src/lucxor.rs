@@ -851,7 +851,7 @@ fn score_combo(
                 }
             }
         }
-        for i in 1..(n - 1) {
+        for i in 1..(n - usize::from(!ctx.target.scores_first_y_ion())) {
             let y_mods = (total_mods - scratch.mod_prefix[i]) as f64;
             let y_mass = (ctx.total_unmod_mass - ctx.cumsum[i])
                 + y_mods * mod_mass

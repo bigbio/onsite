@@ -115,6 +115,9 @@ pub(crate) struct LocalizeArgs {
     /// `--score lucxor`: score a PSM must pass to train the model (default from the score type).
     #[arg(long = "modeling-score-threshold")]
     pub modeling_score_threshold: Option<f64>,
+    /// `--score lucxor`: fragment ions at or below this m/z are not scored or used for training.
+    #[arg(long = "min-mz", default_value_t = 100.0)]
+    pub min_mz: f64,
     /// `--score lucxor`: fit one model on the PSMs of all charge states instead of one per
     /// charge state. Without it a pooled model is also fitted when no charge state has
     /// `--min-psms-model` training PSMs of its own.
@@ -143,6 +146,9 @@ fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error
         )
         .into());
     }
+    if !args.min_mz.is_finite() || args.min_mz < 0.0 {
+        return Err(format!("--min-mz must be finite and >= 0 (got {})", args.min_mz).into());
+    }
     if let Some(t) = args.modeling_score_threshold.filter(|t| !t.is_finite()) {
         return Err(format!("--modeling-score-threshold must be finite (got {t})").into());
     }
@@ -150,6 +156,7 @@ fn lucxor_config(args: &LocalizeArgs) -> Result<LucXorConfig, Box<dyn std::error
         fragment_method,
         fragment_mass_tolerance: args.fragment_mass_tolerance,
         fragment_mass_unit_ppm: args.fragment_mass_unit == TolUnit::Ppm,
+        min_mz: args.min_mz,
         max_num_perm: args.max_num_perm,
         modeling_score_threshold: args.modeling_score_threshold,
         min_num_psms_model: args.min_psms_model,

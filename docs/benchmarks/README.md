@@ -147,9 +147,27 @@ same denominator.
   ties both are at 99.3-99.9 %. These ties are PSMs whose top site scores are equal or whose
   LucXor delta score is 0. They sit mostly on PSMs whose last two residues are both candidates
   (acetyl-K 81 %, GG-K 76 %, methyl-K 69 %, synthetic citrullination 60 % of the ties): there only
-  b(n-1) and y1 separate the two placements, and the LucXor scoring does not use y1 (as in
-  `onsite lucxor`). `localize` scores y1. For K, adding y1 would not be enough with the defaults:
-  the unmodified y1 of K (147.11) is below the LucXor minimum m/z of 150.
+  b(n-1) and y1 separate the two placements. The table above was measured when the LucXor scoring
+  of PTM-table classes omitted y1 (as `onsite lucxor` does) and ignored fragment ions below m/z
+  150, and the unmodified y1 of K (147.11) lies below that limit. `localize --score lucxor` now
+  scores y1 and uses a minimum m/z of 100. Rerun on the same inputs and seed, 1 and 4 threads
+  identical (correct / wrong / tie / not scored, accuracy):
+
+  | Class | Before | After |
+  |---|---|---|
+  | Phospho-Y | 31,903 / 15 / 543 / 0, 98.28 % | 31,900 / 15 / 546 / 0, 98.27 % |
+  | Acetyl-K | 20,084 / 11 / 1,511 / 0, 92.96 % | 21,481 / 35 / 90 / 0, 99.42 % |
+  | Methyl-K | 22,842 / 156 / 3,669 / 0, 85.66 % | 25,667 / 109 / 891 / 0, 96.25 % |
+  | GG-K | 18,318 / 78 / 867 / 0, 95.09 % | 19,130 / 103 / 30 / 0, 99.31 % |
+  | Citrullination | 20,226 / 1,282 / 779 / 61, 90.50 % | 20,641 / 1,258 / 388 / 61, 92.36 % |
+  | GG-K, biological* | 23,506 / 60 / 536 / 5, 97.51 % | 23,924 / 57 / 121 / 5, 99.24 % |
+  | Methyl-K/R, biological* | 29,609 / 315 / 1,979 / 0, 92.81 % | 31,624 / 87 / 192 / 0, 99.13 % |
+  | Citrullination, biological* | 485 / 0 / 4 / 88, 84.06 % | 484 / 2 / 3 / 88, 83.88 % |
+
+  Adding y1 with the old limit of 150 instead helps methyl and citrullination but adds wrong calls
+  on acetyl-K, GG-K and biological GG-K (for example acetyl-K 107 wrong), because only the
+  placement that carries the modification on the last residue has a y1 above 150. The intervals,
+  tiers and FLR tables on this page were not recomputed for this rerun.
 - Citrullination is the class where `localize --score lucxor` is worse than `localize` in wrong
   calls, not only in ties: 1,277 vs 397 on the synthetic peptides, and 83.8 % vs 89.5 % on the
   internal-hard subset.

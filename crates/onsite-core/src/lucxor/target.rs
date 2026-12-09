@@ -147,6 +147,12 @@ impl LucXorTarget {
         matches!(self.kind, TargetKind::Rule(_))
     }
 
+    /// True for PTM-table targets: the y1 ion is scored with the other y ions. The phospho
+    /// target omits it, as LuciPHOr2 does.
+    pub(crate) fn scores_first_y_ion(&self) -> bool {
+        matches!(self.kind, TargetKind::Rule(_))
+    }
+
     /// True for PTM-table targets: PSMs with a single candidate placement do not enter the FLR
     /// estimate. The phospho target keeps them, as LuciPHOr2 does.
     pub(crate) fn flr_on_ambiguous_only(&self) -> bool {

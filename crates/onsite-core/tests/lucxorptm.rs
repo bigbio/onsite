@@ -544,3 +544,56 @@ fn two_classes_in_one_run_keep_their_own_scores() {
         }
     }
 }
+
+/// Peptides of 12 residues ending in two lysines with the acetyl on the last one. The b ion that
+/// ends before the last lysine is removed from every spectrum, so only y1 tells the two
+/// placements apart. Every third search-engine site is the lysine before the true one.
+fn y1_data(mass: f64) -> Data {
+    let mut rng = Rng(0x0071_1d00_0001);
+    let n = 12usize;
+    let mut out = Data {
+        psms: Vec::new(),
+        spectra: HashMap::new(),
+        truth: Vec::new(),
+    };
+    for i in 0..120 {
+        let scan = 30_000 + i;
+        let mut residues: Vec<u8> = (0..n).map(|_| BODY[rng.below(BODY.len())]).collect();
+        residues[n - 2] = b'K';
+        residues[n - 1] = b'K';
+        let mut s = spectrum(&residues, n - 1, mass, 0..0, scan, &mut rng);
+        let b_before_last: f64 = residues[..n - 1]
+            .iter()
+            .map(|&aa| residue_internal_mass(aa).unwrap())
+            .sum::<f64>()
+            + PROTON_MASS;
+        s.peaks.retain(|p| (p.mz - b_before_last).abs() > 0.1);
+        out.spectra.insert(scan, s);
+        let reported = if i % 3 == 0 { n - 2 } else { n - 1 };
+        out.psms.push(psm(scan, &residues, reported));
+        out.truth.push(n - 1);
+    }
+    out
+}
+
+#[test]
+fn y1_places_the_modification_between_the_last_two_residues() {
+    let rule = table_rule("A");
+    let d = y1_data(rule.mass());
+    let (out, stats) = run(rule, &d, 50);
+    assert!(stats.skipped_classes.is_empty(), "{stats:?}");
+    let moved: Vec<usize> = (0..d.psms.len()).filter(|i| i % 3 == 0).collect();
+    let correct = moved
+        .iter()
+        .filter(|&&i| {
+            out[i]
+                .iter()
+                .any(|l| l.unimod == 1 && l.best_positions == vec![d.truth[i] + 1])
+        })
+        .count();
+    assert!(
+        correct as f64 >= 0.95 * moved.len() as f64,
+        "{correct} of {} PSMs placed on the last residue, {stats:?}",
+        moved.len()
+    );
+}
