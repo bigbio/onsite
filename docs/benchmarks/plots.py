@@ -210,33 +210,31 @@ def sites():
 
 
 def sitecurve():
-    """Correct sites against the share of false sites over all cutoffs (synthetic sets only)."""
-    rows = read("sitecurve.tsv")
-    usual = {(r["cls"], r["method"]): r for r in read("sites.tsv")}
-    syn = [c for c in CLASSES if c[0] in ("pY", "cit-syn")]
-    fig, axes = plt.subplots(1, len(syn), figsize=(10, 4.2), sharey=False)
-    for ax, (cls, name) in zip(axes, syn):
-        methods = sorted({r["method"] for r in rows if r["cls"] == cls})
-        for m in methods:
-            pts = [(float(r["false_pct"]), int(r["correct"])) for r in rows
-                   if r["cls"] == cls and r["method"] == m and r["false_pct"] not in ("", "nan")]
-            if not pts:
-                continue
-            ax.plot([p[0] for p in pts], [p[1] for p in pts], color=CURVE_COLOUR[m], linewidth=1.4,
-                    label=SITE_ALGO[m].split(",")[0])
-            u = usual.get((cls, m))
-            if u:
-                ax.plot([float(u["false_pct"])], [int(u["correct"])], marker="o", color=CURVE_COLOUR[m], markersize=5)
-        ax.set_xlim(-0.1, 3)
-        ax.set_title(name, loc="left", fontsize=9)
-        ax.set_xlabel("false sites (%)")
-        hgrid(ax, "y")
-    axes[0].set_ylabel("correct sites")
-    axes[0].legend(loc="lower right", frameon=False, fontsize=7)
-    fig.suptitle("Correct sites against false sites over all cutoffs (dot: usual cutoff)",
-                 x=0.01, ha="left", fontsize=11, y=1.04)
-    fig.text(0.01, -0.06, "Synthetic sets with errors to show; on the acetyl-, methyl- and GG-K pools every method has at most "
-             "one false site at any cutoff (data/sitecurve.tsv).", fontsize=7.5, color=TEXT2)
+    """Correct against false sites over all cutoffs on synthetic citrullination, the one synthetic
+    set with enough false sites to separate the methods. Both counts only grow as the cutoff
+    loosens, so each method is a staircase."""
+    cls = "cit-syn"
+    rows = [r for r in read("sitecurve.tsv") if r["cls"] == cls]
+    usual = {r["method"]: r for r in read("sites.tsv") if r["cls"] == cls}
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for m in sorted({r["method"] for r in rows}):
+        pts = [(int(r["false"]), int(r["correct"])) for r in rows if r["method"] == m]
+        u = usual.get(m)
+        if u:
+            pts.append((int(u["false"]), int(u["correct"])))
+        pts = sorted([(0, 0)] + pts)
+        ax.step([p[0] for p in pts], [p[1] for p in pts], where="post", color=CURVE_COLOUR[m],
+                linewidth=1.6, label=SITE_ALGO[m].split(",")[0])
+        if u:
+            ax.plot([int(u["false"])], [int(u["correct"])], marker="o", color=CURVE_COLOUR[m], markersize=6)
+    ax.set_xlabel("false sites")
+    ax.set_ylabel("correct sites")
+    ax.set_xlim(-0.5, None)
+    ax.set_ylim(0, None)
+    hgrid(ax, "y")
+    ax.legend(loc="lower right", frameon=False, fontsize=8)
+    ax.set_title("Synthetic citrullination: correct against false sites over all cutoffs (dot: usual cutoff)",
+                 loc="left", fontsize=9.5)
     fig.tight_layout()
     save(fig, "sitecurve")
 
