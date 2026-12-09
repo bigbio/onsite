@@ -3,6 +3,8 @@
 mod format;
 mod parse;
 
+pub(crate) use parse::numeric_mass_tolerance;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 

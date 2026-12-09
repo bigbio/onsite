@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use thiserror::Error;
 
 use crate::chemistry::{formula_mono_mass, ModDb, ModEntry, NeutralLoss, PROTON_MASS};
-use crate::proforma::{CvNamespace, ModKind, Modification};
+use crate::proforma::{numeric_mass_tolerance, CvNamespace, ModKind, Modification};
 
 const EMBEDDED_TABLE: &str = include_str!("../data/ptms.tsv");
 
@@ -131,10 +131,18 @@ impl PtmRule {
         }
     }
 
-    /// True when `m` is this modification (Unimod accession or name).
+    /// True when `m` is this modification: same Unimod accession or name, or, for a mass delta,
+    /// the same mass within the precision the delta is written with. A mass delta resolves to the
+    /// first Unimod entry of that mass, so `K[+72.021129]` names Carboxyethyl and still matches the
+    /// lactyl rule (same composition).
     pub fn matches(&self, m: &Modification) -> bool {
         if m.is_info_only() {
             return false;
+        }
+        if let ModKind::MassDelta { mass, raw, .. } = &m.kind {
+            if (mass - self.mass()).abs() <= numeric_mass_tolerance(raw) {
+                return true;
+            }
         }
         if let Some(acc) = m.unimod_accession() {
             return acc.eq_ignore_ascii_case(&self.accession);
@@ -394,6 +402,22 @@ fn parse_decoy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proforma::Peptidoform;
+
+    #[test]
+    fn a_mass_delta_matches_the_rule_of_its_mass() {
+        let table = PtmTable::embedded().map_err(|e| e.to_string()).unwrap();
+        let lactyl = table.get(2114).unwrap();
+        let succinyl = table.get(64).unwrap();
+        let pf = Peptidoform::parse("AGK[+72.021129]PEPTIDEK").unwrap();
+        let m = &pf.residue_mods[2][0];
+        assert!(lactyl.matches(m), "{:?}", m.unimod_accession());
+        assert!(!succinyl.matches(m));
+        let coarse = Peptidoform::parse("AGK[+72.02]PEPTIDEK").unwrap();
+        assert!(lactyl.matches(&coarse.residue_mods[2][0]));
+        let other = Peptidoform::parse("AGK[+72.1]PEPTIDEK").unwrap();
+        assert!(!lactyl.matches(&other.residue_mods[2][0]));
+    }
 
     #[test]
     fn embedded_table_parses_and_decoys_are_never_targets() {
