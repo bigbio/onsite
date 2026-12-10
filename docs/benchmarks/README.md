@@ -32,10 +32,12 @@ the site counts as correct or false against the reference; otherwise the peptide
 
 ![Correct against false sites over all cutoffs](img/sitecurve.png)
 
-Each line moves the cutoff from strict (bottom) to loose (top). A line further up and to the left
-finds more correct sites for the same share of false ones. On synthetic citrullination `localize`
+Each line loosens the cutoff from the origin outwards; both counts only grow. A higher line finds
+more correct sites for the same number of false ones. On synthetic citrullination `localize`
 reaches 500 correct sites before its first false one; `--score lucxor` makes its first false call
-at about 180.
+at about 170. The plot shows only this set: on phospho-Y and the synthetic K pools every method
+has at most one false site at any cutoff, so the lines would overlap at zero
+([`data/sitecurve.tsv`](data/sitecurve.tsv) has every set).
 
 ## What to use
 
