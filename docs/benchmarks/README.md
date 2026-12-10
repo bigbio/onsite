@@ -1,7 +1,7 @@
 # Site localization benchmark
 
 How well `onsite localize` puts a modification on the right residue, for phospho, acetyl-K,
-methyl-K, GG-K, succinyl-K, lactyl-K and citrullination, compared with the phospho commands
+methyl-K, GG-K, succinyl-K, lactyl-K, acetyl-K and citrullination, compared with the phospho commands
 (`ascore`, `phosphors`, `lucxor`) on the same PSMs. Every figure is drawn from the tables in
 [`data/`](data/) by [`plots.py`](plots.py). The `localize --score lucxor` settings were tuned on
 these same sets, so its numbers are not from independent data.
@@ -42,6 +42,13 @@ the site counts as correct or false against the reference; otherwise the peptide
   more often than the other methods. Sites that only one method localizes in agreement with the
   search engines are in [`data/overlap.tsv`](data/overlap.tsv) (`lucxor` 82, `localize --score
   lucxor` 48, `ascore` 30, `localize` 26, `phosphors` 2).
+- **Acetyl-K (Vibrio cholerae, IP).** Of 2,841 peptides, `localize` agrees on 2,618 (35 disagree,
+  1.3 %) and `--score lucxor` on 2,801 (6 disagree, 0.21 %), leaving 34 not localized.
+- **GG-K (Arabidopsis, ion-trap readout, fragment tolerance 0.5 Da).** Of 569 peptides, `localize`
+  agrees on 510 (0 disagree) and `--score lucxor` on 467 (3 disagree).
+- **Citrullination (human).** Of 122 peptides, `localize` agrees on 115 (2 disagree); `--score
+  lucxor` agrees on 95 (0 disagree) and leaves 27 not localized, because its model needs at least
+  50 high-scoring PSMs and several groups have fewer.
 
 ### More sites at the same error
 
@@ -106,7 +113,8 @@ make it 2.3-3.6 times faster. One and four threads give identical results
 
 ## Data
 
-Public HCD data. Orbitrap readout, except the succinyl-K and lactyl-K sets (timsTOF).
+Public HCD data. Orbitrap readout, except the succinyl-K and lactyl-K sets (timsTOF) and the plant
+GG-K set (ion trap).
 
 | Class | Dataset | Runs | Input PSMs | Peptides evaluated |
 |---|---|---:|---:|---:|
@@ -121,6 +129,9 @@ Public HCD data. Orbitrap readout, except the succinyl-K and lactyl-K sets (tims
 | Succinyl-K, biological* | PXD033341 (S. aureus, succinyl-K IP) | 6 | 61,967 | 5,102 |
 | Lactyl-K, biological* | PXD062718 (rabbit, lactyl-K IP) | 27 | 44,351 | 3,152 |
 | Phospho-S/T/Y, biological* | PXD008316 (human RPE1, TiO2, SILAC) | 3 | 11,675 | 2,641 |
+| Acetyl-K, biological* | PXD008055 (Vibrio cholerae, acetyl-K IP) | 3 | 13,713 | 2,841 |
+| GG-K, plant, biological* | PXD021992 (Arabidopsis, diGly) | 32 | 7,096 | 569 |
+| Citrullination, biological* | PXD023131 (human) | 14 | 10,412 | 122 |
 
 \* No ground truth: the reference is the site the search engines agree on, so "false" means
 "disagrees with the search engines".
@@ -133,7 +144,7 @@ Public HCD data. Orbitrap readout, except the succinyl-K and lactyl-K sets (tims
 
 ## How it was run
 
-onsite 0.1.0, release build, fragment tolerance 0.05 Da (also on the timsTOF sets).
+onsite 0.1.0, release build, fragment tolerance 0.05 Da (also on the timsTOF sets; 0.5 Da on the ion-trap GG-K set).
 
 ```sh
 onsite localize -in run.mzML -id run.psm.parquet -out localize.psm.parquet \
@@ -156,7 +167,10 @@ runs without enough decoys take the pooled FLR.
 ## Limits
 
 - Only HCD and singly modified PSMs. Orbitrap readout, except two timsTOF sets; label-free, except
-  the SILAC phospho set.
+  the SILAC phospho set. Only HCD PSMs of each dataset were used.
+- HexNAc-S/T (O-GlcNAc, PXD044701, HCD and EThcD) is not benchmarked: `localize` refuses HexNAc
+  under HCD because the group is lost before backbone cleavage, and does not score EThcD. Of the
+  1,458 PSMs the engines agree on, 889 are HCD and 569 EThcD; none was scored.
 - The synthetic sets have 100-1,100 peptides, so one false site moves the false share by up to 1 %.
 - In the synthetic K pools almost every peptide ends in K, so the choice is usually between an
   internal K and the C-terminal K.

@@ -42,7 +42,6 @@ BIO_CLASSES = [
     ("pSTY-real", "Phospho-S/T/Y, biological*"),
     ("acK-real", "Acetyl-K, biological*"),
     ("ggK-ath", "GG-K, plant, biological*"),
-    ("hexnac-real", "HexNAc-S/T, biological*"),
     ("cit-real2", "Citrullination, biological*"),
 ]
 LABEL = dict(CLASSES + BIO_CLASSES)
