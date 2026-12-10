@@ -232,11 +232,12 @@ def sites_biological():
     nrow = (n + 1) // 2
     height = [max(sum(r["cls"] == c[0] for r in rows) for c in classes[2 * i:2 * i + 2]) for i in range(nrow)]
     fig, axes = plt.subplots(
-        nrow, 2, figsize=(11, 0.55 * sum(height) + 0.9 * nrow + 1.2), squeeze=False,
+        nrow, 2, figsize=(12.5, 0.55 * sum(height) + 0.9 * nrow + 1.2), squeeze=False,
         gridspec_kw={"height_ratios": height},
     )
-    for ax, (cls, name) in zip(axes.flat, classes):
+    for i, (ax, (cls, name)) in enumerate(zip(axes.flat, classes)):
         site_bars(ax, rows, cls, name, engines="engine sites")
+        ax.set_ylim(height[i // 2] - 0.5, -0.5)
     for ax in axes.flat[n:]:
         ax.set_visible(False)
     fig.suptitle("Biological sets: sites per peptide, the site of the best-scoring PSM of each peptide",
