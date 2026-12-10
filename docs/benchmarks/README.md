@@ -1,10 +1,10 @@
 # Site localization benchmark
 
-How well `onsite localize` puts a modification on the right residue, for phospho-Y, acetyl-K,
-methyl-K, GG-K and citrullination, compared with the phospho commands (`ascore`, `phosphors`,
-`lucxor`) on the same PSMs. Every figure is drawn from the tables in [`data/`](data/) by
-[`plots.py`](plots.py). The `localize --score lucxor` settings were tuned on these same sets, so its
-numbers are not from independent data.
+How well `onsite localize` puts a modification on the right residue, for phospho, acetyl-K,
+methyl-K, GG-K, succinyl-K, lactyl-K, acetyl-K and citrullination, compared with the phospho commands
+(`ascore`, `phosphors`, `lucxor`) on the same PSMs. Every figure is drawn from the tables in
+[`data/`](data/) by [`plots.py`](plots.py). The `localize --score lucxor` settings were tuned on
+these same sets, so its numbers are not from independent data.
 
 ## Sites per method
 
@@ -27,6 +27,28 @@ the site counts as correct or false against the reference; otherwise the peptide
 - **Biological sets.** `--score lucxor` makes almost no call that disagrees with the search engines
   (0-1 per set) but leaves more peptides unlocalized (methyl-K/R: 1,132 of 6,144, against 503 for
   `localize`).
+- **What "false" means on biological sets.** There is no ground truth, so a false site is a site
+  that disagrees with the search engines, not a proven error.
+
+![Sites per peptide on the further biological sets](img/sitesbio.png)
+
+- **Succinyl-K and lactyl-K (timsTOF, antibody enrichment).** `localize` agrees with the search
+  engines on 4,788 of 5,102 succinyl-K peptides (49 disagree, 1.0 %) and 2,935 of 3,152 lactyl-K
+  peptides (31 disagree, 1.0 %). `--score lucxor` disagrees on 0 and 1 and leaves 450 and 320
+  peptides not localized.
+- **Phospho-S/T/Y (human, TiO2-enriched, SILAC).** Of 2,641 peptides, `localize --score lucxor`
+  localizes 1,904 with no disagreement; `localize` 2,213 (35 disagree), `phosphors` 2,154 (33),
+  `ascore` 1,820 (12) and `lucxor` 1,646 (67, 3.9 %). `lucxor` disagrees with the search engines
+  more often than the other methods. Sites that only one method localizes in agreement with the
+  search engines are in [`data/overlap.tsv`](data/overlap.tsv) (`lucxor` 82, `localize --score
+  lucxor` 48, `ascore` 30, `localize` 26, `phosphors` 2).
+- **Acetyl-K (Vibrio cholerae, IP).** Of 2,841 peptides, `localize` agrees on 2,618 (35 disagree,
+  1.3 %) and `--score lucxor` on 2,801 (6 disagree, 0.21 %), leaving 34 not localized.
+- **GG-K (Arabidopsis, ion-trap readout, fragment tolerance 0.5 Da).** Of 569 peptides, `localize`
+  agrees on 510 (0 disagree) and `--score lucxor` on 467 (3 disagree).
+- **Citrullination (human).** Of 122 peptides, `localize` agrees on 115 (2 disagree); `--score
+  lucxor` agrees on 95 (0 disagree) and leaves 27 not localized, because its model needs at least
+  50 high-scoring PSMs and several groups have fewer.
 
 ### More sites at the same error
 
@@ -93,7 +115,8 @@ make it 2.3-3.6 times faster. One and four threads give identical results
 
 ## Data
 
-Public HCD data with Orbitrap readout.
+Public HCD data. Orbitrap readout, except the succinyl-K and lactyl-K sets (timsTOF) and the plant
+GG-K set (ion trap).
 
 | Class | Dataset | Runs | Input PSMs | Peptides evaluated |
 |---|---|---:|---:|---:|
@@ -105,6 +128,12 @@ Public HCD data with Orbitrap readout.
 | GG-K, biological* | PXD065497 (diGly, U2OS) | 17 | 44,665 | 4,015 |
 | Methyl-K/R, biological* | PXD003700 (methylome, HEK293) | 30 | 38,524 | 6,144 |
 | Citrullination, biological* | PXD038702 (PADI4 citrullinome) | 22 | 6,404 | 434 |
+| Succinyl-K, biological* | PXD033341 (S. aureus, succinyl-K IP) | 6 | 61,967 | 5,102 |
+| Lactyl-K, biological* | PXD062718 (rabbit, lactyl-K IP) | 27 | 44,351 | 3,152 |
+| Phospho-S/T/Y, biological* | PXD008316 (human RPE1, TiO2, SILAC) | 3 | 11,675 | 2,641 |
+| Acetyl-K, biological* | PXD008055 (Vibrio cholerae, acetyl-K IP) | 3 | 13,713 | 2,841 |
+| GG-K, plant, biological* | PXD021992 (Arabidopsis, diGly) | 32 | 7,096 | 569 |
+| Citrullination, biological* | PXD023131 (human) | 14 | 10,412 | 122 |
 
 \* No ground truth: the reference is the site the search engines agree on, so "false" means
 "disagrees with the search engines".
@@ -117,7 +146,7 @@ Public HCD data with Orbitrap readout.
 
 ## How it was run
 
-onsite 0.1.0, release build, fragment tolerance 0.05 Da.
+onsite 0.1.0, release build, fragment tolerance 0.05 Da (also on the timsTOF sets; 0.5 Da on the ion-trap GG-K set).
 
 ```sh
 onsite localize -in run.mzML -id run.psm.parquet -out localize.psm.parquet \
@@ -139,7 +168,11 @@ runs without enough decoys take the pooled FLR.
 
 ## Limits
 
-- Only HCD with Orbitrap readout, singly modified PSMs and label-free data.
+- Only HCD and singly modified PSMs. Orbitrap readout, except two timsTOF sets; label-free, except
+  the SILAC phospho set. Only HCD PSMs of each dataset were used.
+- HexNAc-S/T (O-GlcNAc, PXD044701, HCD and EThcD) is not benchmarked: `localize` refuses HexNAc
+  under HCD because the group is lost before backbone cleavage, and does not score EThcD. Of the
+  1,458 PSMs the engines agree on, 889 are HCD and 569 EThcD; none was scored.
 - The synthetic sets have 100-1,100 peptides, so one false site moves the false share by up to 1 %.
 - In the synthetic K pools almost every peptide ends in K, so the choice is usually between an
   internal K and the C-terminal K.

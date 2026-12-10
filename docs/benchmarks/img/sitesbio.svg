@@ -1,0 +1,840 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="900.68pt" height="664.070953pt" viewBox="0 0 900.68 664.070953" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:format>image/svg+xml</dc:format>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 664.070953 
+L 900.68 664.070953 
+L 900.68 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 154.3 197.235333 
+L 448.34 197.235333 
+L 448.34 98.43 
+L 154.3 98.43 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 154.3 105.8404 
+L 311.981976 105.8404 
+L 311.981976 140.422267 
+L 154.3 140.422267 
+z
+" clip-path="url(#pea43579a18)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 154.3 155.243067 
+L 307.503123 155.243067 
+L 307.503123 189.824933 
+L 154.3 189.824933 
+z
+" clip-path="url(#pea43579a18)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 311.981976 105.8404 
+L 313.59568 105.8404 
+L 313.59568 140.422267 
+L 311.981976 140.422267 
+z
+" clip-path="url(#pea43579a18)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 307.503123 155.243067 
+L 307.503123 155.243067 
+L 307.503123 189.824933 
+L 307.503123 189.824933 
+z
+" clip-path="url(#pea43579a18)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 313.59568 105.8404 
+L 322.322857 105.8404 
+L 322.322857 140.422267 
+L 313.59568 140.422267 
+z
+" clip-path="url(#pea43579a18)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 307.503123 155.243067 
+L 322.322857 155.243067 
+L 322.322857 189.824933 
+L 307.503123 189.824933 
+z
+" clip-path="url(#pea43579a18)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="ma8fc4a1d74" d="M 0 0 
+L 0 3.5 
+" style="stroke: #666666; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="154.3" y="197.235333" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="154.3" y="209.55424" transform="rotate(-0 154.3 209.55424)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="322.322857" y="197.235333" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="322.322857" y="209.55424" transform="rotate(-0 322.322857 209.55424)">5,102</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_3"/>
+     <g id="text_3">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="125.790786" transform="rotate(-0 150.8 125.790786)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_4"/>
+     <g id="text_4">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="175.193453" transform="rotate(-0 150.8 175.193453)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_9">
+    <path d="M 154.3 197.235333 
+L 448.34 197.235333 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_5">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="125.062896" transform="rotate(-0 325.683314 125.062896)">4,788 correct, 49 false (1 %)</text>
+   </g>
+   <g id="text_6">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="174.465562" transform="rotate(-0 325.683314 174.465562)">4,652 correct, 0 false</text>
+   </g>
+   <g id="text_7">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="154.3" y="92.43" transform="rotate(-0 154.3 92.43)">Succinyl-K, biological*: 5,102 peptides, 5,627 engine sites</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_10">
+    <path d="M 599.44 197.235333 
+L 893.48 197.235333 
+L 893.48 98.43 
+L 599.44 98.43 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 599.44 105.8404 
+L 755.895294 105.8404 
+L 755.895294 140.422267 
+L 599.44 140.422267 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 599.44 155.243067 
+L 750.351392 155.243067 
+L 750.351392 189.824933 
+L 599.44 189.824933 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 755.895294 105.8404 
+L 757.547803 105.8404 
+L 757.547803 140.422267 
+L 755.895294 140.422267 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 750.351392 155.243067 
+L 750.404699 155.243067 
+L 750.404699 189.824933 
+L 750.351392 189.824933 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 757.547803 105.8404 
+L 767.462857 105.8404 
+L 767.462857 140.422267 
+L 757.547803 140.422267 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 750.404699 155.243067 
+L 767.462857 155.243067 
+L 767.462857 189.824933 
+L 750.404699 189.824933 
+z
+" clip-path="url(#p315daa1c3b)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="599.44" y="197.235333" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="599.44" y="209.55424" transform="rotate(-0 599.44 209.55424)">0</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="767.462857" y="197.235333" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="767.462857" y="209.55424" transform="rotate(-0 767.462857 209.55424)">3,152</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_3">
+     <g id="line2d_7"/>
+     <g id="text_10">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="125.790786" transform="rotate(-0 595.94 125.790786)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_8"/>
+     <g id="text_11">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="175.193453" transform="rotate(-0 595.94 175.193453)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_17">
+    <path d="M 599.44 197.235333 
+L 893.48 197.235333 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_12">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="125.062896" transform="rotate(-0 770.823314 125.062896)">2,935 correct, 31 false (1 %)</text>
+   </g>
+   <g id="text_13">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="174.465562" transform="rotate(-0 770.823314 174.465562)">2,831 correct, 1 false (0.035 %)</text>
+   </g>
+   <g id="text_14">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="599.44" y="92.43" transform="rotate(-0 599.44 92.43)">Lactyl-K, biological*: 3,152 peptides, 3,482 engine sites</text>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="patch_18">
+    <path d="M 154.3 481.368667 
+L 448.34 481.368667 
+L 448.34 234.355333 
+L 154.3 234.355333 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 154.3 241.765733 
+L 270.09008 241.765733 
+L 270.09008 276.3476 
+L 154.3 276.3476 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 154.3 291.1684 
+L 291.339468 291.1684 
+L 291.339468 325.750267 
+L 154.3 325.750267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 154.3 340.571067 
+L 259.020039 340.571067 
+L 259.020039 375.152933 
+L 154.3 375.152933 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_22">
+    <path d="M 154.3 389.973733 
+L 295.093102 389.973733 
+L 295.093102 424.5556 
+L 154.3 424.5556 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_23">
+    <path d="M 154.3 439.3764 
+L 275.434237 439.3764 
+L 275.434237 473.958267 
+L 154.3 473.958267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 270.09008 241.765733 
+L 270.853531 241.765733 
+L 270.853531 276.3476 
+L 270.09008 276.3476 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_25">
+    <path d="M 291.339468 291.1684 
+L 293.438958 291.1684 
+L 293.438958 325.750267 
+L 291.339468 325.750267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_26">
+    <path d="M 259.020039 340.571067 
+L 263.282641 340.571067 
+L 263.282641 375.152933 
+L 259.020039 375.152933 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_27">
+    <path d="M 295.093102 389.973733 
+L 297.319834 389.973733 
+L 297.319834 424.5556 
+L 295.093102 424.5556 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_28">
+    <path d="M 275.434237 439.3764 
+L 275.434237 439.3764 
+L 275.434237 473.958267 
+L 275.434237 473.958267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_29">
+    <path d="M 270.853531 241.765733 
+L 322.322857 241.765733 
+L 322.322857 276.3476 
+L 270.853531 276.3476 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_30">
+    <path d="M 293.438958 291.1684 
+L 322.322857 291.1684 
+L 322.322857 325.750267 
+L 293.438958 325.750267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_31">
+    <path d="M 263.282641 340.571067 
+L 322.322857 340.571067 
+L 322.322857 375.152933 
+L 263.282641 375.152933 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_32">
+    <path d="M 297.319834 389.973733 
+L 322.322857 389.973733 
+L 322.322857 424.5556 
+L 297.319834 424.5556 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_33">
+    <path d="M 275.434237 439.3764 
+L 322.322857 439.3764 
+L 322.322857 473.958267 
+L 275.434237 473.958267 
+z
+" clip-path="url(#p846f1ec6b3)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_5">
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="154.3" y="481.368667" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_15">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="154.3" y="493.687573" transform="rotate(-0 154.3 493.687573)">0</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="322.322857" y="481.368667" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_16">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="322.322857" y="493.687573" transform="rotate(-0 322.322857 493.687573)">2,641</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_6">
+    <g id="ytick_5">
+     <g id="line2d_11"/>
+     <g id="text_17">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="261.71612" transform="rotate(-0 150.8 261.71612)">ascore, AScore &gt;= 20</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_12"/>
+     <g id="text_18">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="311.118786" transform="rotate(-0 150.8 311.118786)">phosphors, probability &gt;= 0.99</text>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_13"/>
+     <g id="text_19">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="360.521453" transform="rotate(-0 150.8 360.521453)">lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+    <g id="ytick_8">
+     <g id="line2d_14"/>
+     <g id="text_20">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="409.92412" transform="rotate(-0 150.8 409.92412)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_15"/>
+     <g id="text_21">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="459.326786" transform="rotate(-0 150.8 459.326786)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_34">
+    <path d="M 154.3 481.368667 
+L 448.34 481.368667 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_22">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="260.988229" transform="rotate(-0 325.683314 260.988229)">1,820 correct, 12 false (0.66 %)</text>
+   </g>
+   <g id="text_23">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="310.390896" transform="rotate(-0 325.683314 310.390896)">2,154 correct, 33 false (1.5 %)</text>
+   </g>
+   <g id="text_24">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="359.793562" transform="rotate(-0 325.683314 359.793562)">1,646 correct, 67 false (3.9 %)</text>
+   </g>
+   <g id="text_25">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="409.196229" transform="rotate(-0 325.683314 409.196229)">2,213 correct, 35 false (1.6 %)</text>
+   </g>
+   <g id="text_26">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="458.598896" transform="rotate(-0 325.683314 458.598896)">1,904 correct, 0 false</text>
+   </g>
+   <g id="text_27">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="154.3" y="228.355333" transform="rotate(-0 154.3 228.355333)">Phospho-S/T/Y, biological*: 2,641 peptides, 2,868 engine sites</text>
+   </g>
+  </g>
+  <g id="axes_4">
+   <g id="patch_35">
+    <path d="M 599.44 481.368667 
+L 893.48 481.368667 
+L 893.48 234.355333 
+L 599.44 234.355333 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_36">
+    <path d="M 599.44 241.765733 
+L 754.274157 241.765733 
+L 754.274157 276.3476 
+L 599.44 276.3476 
+z
+" clip-path="url(#p32a987087e)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_37">
+    <path d="M 599.44 291.1684 
+L 765.097171 291.1684 
+L 765.097171 325.750267 
+L 599.44 325.750267 
+z
+" clip-path="url(#p32a987087e)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_38">
+    <path d="M 754.274157 241.765733 
+L 756.344132 241.765733 
+L 756.344132 276.3476 
+L 754.274157 276.3476 
+z
+" clip-path="url(#p32a987087e)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_39">
+    <path d="M 765.097171 291.1684 
+L 765.452024 291.1684 
+L 765.452024 325.750267 
+L 765.097171 325.750267 
+z
+" clip-path="url(#p32a987087e)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_40">
+    <path d="M 756.344132 241.765733 
+L 767.462857 241.765733 
+L 767.462857 276.3476 
+L 756.344132 276.3476 
+z
+" clip-path="url(#p32a987087e)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_41">
+    <path d="M 765.452024 291.1684 
+L 767.462857 291.1684 
+L 767.462857 325.750267 
+L 765.452024 325.750267 
+z
+" clip-path="url(#p32a987087e)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_7">
+    <g id="xtick_7">
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="599.44" y="481.368667" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_28">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="599.44" y="493.687573" transform="rotate(-0 599.44 493.687573)">0</text>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_17">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="767.462857" y="481.368667" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_29">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="767.462857" y="493.687573" transform="rotate(-0 767.462857 493.687573)">2,841</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_8">
+    <g id="ytick_10">
+     <g id="line2d_18"/>
+     <g id="text_30">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="261.71612" transform="rotate(-0 595.94 261.71612)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_11">
+     <g id="line2d_19"/>
+     <g id="text_31">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="311.118786" transform="rotate(-0 595.94 311.118786)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_42">
+    <path d="M 599.44 481.368667 
+L 893.48 481.368667 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_32">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="260.988229" transform="rotate(-0 770.823314 260.988229)">2,618 correct, 35 false (1.3 %)</text>
+   </g>
+   <g id="text_33">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="310.390896" transform="rotate(-0 770.823314 310.390896)">2,801 correct, 6 false (0.21 %)</text>
+   </g>
+   <g id="text_34">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="599.44" y="228.355333" transform="rotate(-0 599.44 228.355333)">Acetyl-K, biological*: 2,841 peptides, 2,882 engine sites</text>
+   </g>
+  </g>
+  <g id="axes_5">
+   <g id="patch_43">
+    <path d="M 154.3 617.294 
+L 448.34 617.294 
+L 448.34 518.488667 
+L 154.3 518.488667 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_44">
+    <path d="M 154.3 525.899067 
+L 304.900452 525.899067 
+L 304.900452 560.480933 
+L 154.3 560.480933 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_45">
+    <path d="M 154.3 575.301733 
+L 292.202767 575.301733 
+L 292.202767 609.8836 
+L 154.3 609.8836 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_46">
+    <path d="M 304.900452 525.899067 
+L 304.900452 525.899067 
+L 304.900452 560.480933 
+L 304.900452 560.480933 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_47">
+    <path d="M 292.202767 575.301733 
+L 293.088652 575.301733 
+L 293.088652 609.8836 
+L 292.202767 609.8836 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_48">
+    <path d="M 304.900452 525.899067 
+L 322.322857 525.899067 
+L 322.322857 560.480933 
+L 304.900452 560.480933 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_49">
+    <path d="M 293.088652 575.301733 
+L 322.322857 575.301733 
+L 322.322857 609.8836 
+L 293.088652 609.8836 
+z
+" clip-path="url(#paf5bcb0098)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_9">
+    <g id="xtick_9">
+     <g id="line2d_20">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="154.3" y="617.294" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_35">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="154.3" y="629.612906" transform="rotate(-0 154.3 629.612906)">0</text>
+     </g>
+    </g>
+    <g id="xtick_10">
+     <g id="line2d_21">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="322.322857" y="617.294" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_36">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="322.322857" y="629.612906" transform="rotate(-0 322.322857 629.612906)">569</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_10">
+    <g id="ytick_12">
+     <g id="line2d_22"/>
+     <g id="text_37">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="545.849453" transform="rotate(-0 150.8 545.849453)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_13">
+     <g id="line2d_23"/>
+     <g id="text_38">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="150.8" y="595.25212" transform="rotate(-0 150.8 595.25212)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_50">
+    <path d="M 154.3 617.294 
+L 448.34 617.294 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_39">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="545.121562" transform="rotate(-0 325.683314 545.121562)">510 correct, 0 false</text>
+   </g>
+   <g id="text_40">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="325.683314" y="594.524229" transform="rotate(-0 325.683314 594.524229)">467 correct, 3 false (0.64 %)</text>
+   </g>
+   <g id="text_41">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="154.3" y="512.488667" transform="rotate(-0 154.3 512.488667)">GG-K, plant, biological*: 569 peptides, 605 engine sites</text>
+   </g>
+  </g>
+  <g id="axes_6">
+   <g id="patch_51">
+    <path d="M 599.44 617.294 
+L 893.48 617.294 
+L 893.48 518.488667 
+L 599.44 518.488667 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="patch_52">
+    <path d="M 599.44 525.899067 
+L 757.822201 525.899067 
+L 757.822201 560.480933 
+L 599.44 560.480933 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_53">
+    <path d="M 599.44 575.301733 
+L 730.277471 575.301733 
+L 730.277471 609.8836 
+L 599.44 609.8836 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #257de0"/>
+   </g>
+   <g id="patch_54">
+    <path d="M 757.822201 525.899067 
+L 760.576674 525.899067 
+L 760.576674 560.480933 
+L 757.822201 560.480933 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_55">
+    <path d="M 730.277471 575.301733 
+L 730.277471 575.301733 
+L 730.277471 609.8836 
+L 730.277471 609.8836 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #f47230"/>
+   </g>
+   <g id="patch_56">
+    <path d="M 760.576674 525.899067 
+L 767.462857 525.899067 
+L 767.462857 560.480933 
+L 760.576674 560.480933 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="patch_57">
+    <path d="M 730.277471 575.301733 
+L 767.462857 575.301733 
+L 767.462857 609.8836 
+L 730.277471 609.8836 
+z
+" clip-path="url(#p65d7a59429)" style="fill: #c9c9c9"/>
+   </g>
+   <g id="matplotlib.axis_11">
+    <g id="xtick_11">
+     <g id="line2d_24">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="599.44" y="617.294" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_42">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="599.44" y="629.612906" transform="rotate(-0 599.44 629.612906)">0</text>
+     </g>
+    </g>
+    <g id="xtick_12">
+     <g id="line2d_25">
+      <g>
+       <use xlink:href="#ma8fc4a1d74" x="767.462857" y="617.294" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_43">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: middle" x="767.462857" y="629.612906" transform="rotate(-0 767.462857 629.612906)">122</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_12">
+    <g id="ytick_14">
+     <g id="line2d_26"/>
+     <g id="text_44">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="545.849453" transform="rotate(-0 595.94 545.849453)">localize, gap &gt;= 20 dB</text>
+     </g>
+    </g>
+    <g id="ytick_15">
+     <g id="line2d_27"/>
+     <g id="text_45">
+      <text style="fill: #666666; font: 7px 'DejaVu Sans'; text-anchor: end" x="595.94" y="595.25212" transform="rotate(-0 595.94 595.25212)">localize --score lucxor, local FLR &lt; 0.01</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_58">
+    <path d="M 599.44 617.294 
+L 893.48 617.294 
+" style="fill: none; stroke: #666666; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_46">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="545.121562" transform="rotate(-0 770.823314 545.121562)">115 correct, 2 false (1.7 %)</text>
+   </g>
+   <g id="text_47">
+    <text style="fill: #191919; font: 7px 'DejaVu Sans'; text-anchor: start" x="770.823314" y="594.524229" transform="rotate(-0 770.823314 594.524229)">95 correct, 0 false</text>
+   </g>
+   <g id="text_48">
+    <text style="fill: #191919; font: 8.5px 'DejaVu Sans'; text-anchor: start" x="599.44" y="512.488667" transform="rotate(-0 599.44 512.488667)">Citrullination, biological*: 122 peptides, 123 engine sites</text>
+   </g>
+  </g>
+  <g id="text_49">
+   <text style="font: 11px 'DejaVu Sans'; text-anchor: start" x="12.2" y="15.558281" transform="rotate(-0 12.2 15.558281)">Biological sets: sites per peptide, the site of the best-scoring PSM of each peptide</text>
+  </g>
+  <g id="text_50">
+   <text style="fill: #666666; font: 7.5px 'DejaVu Sans'" transform="translate(12.2 646.912828)">A peptide is not localized when its best-scoring PSM is below the cutoff, is a tie, or its best PSMs disagree. Engine sites: sites reported by the search engines.</text>
+   <text style="fill: #666666; font: 7.5px 'DejaVu Sans'" transform="translate(12.2 655.311187)">* biological sets have no ground truth: agreement with the identification engines' site. A false site is a disagreement, not a proven error.</text>
+  </g>
+  <g id="legend_1">
+   <g id="patch_59">
+    <path d="M 10.4 45.96675 
+L 26.4 45.96675 
+L 26.4 40.36675 
+L 10.4 40.36675 
+z
+" style="fill: #257de0"/>
+   </g>
+   <g id="text_51">
+    <text style="font: 8px 'DejaVu Sans'; text-anchor: start" x="32.8" y="45.96675" transform="rotate(-0 32.8 45.96675)">correct site</text>
+   </g>
+   <g id="patch_60">
+    <path d="M 93.8 45.96675 
+L 109.8 45.96675 
+L 109.8 40.36675 
+L 93.8 40.36675 
+z
+" style="fill: #f47230"/>
+   </g>
+   <g id="text_52">
+    <text style="font: 8px 'DejaVu Sans'; text-anchor: start" x="116.2" y="45.96675" transform="rotate(-0 116.2 45.96675)">false site</text>
+   </g>
+   <g id="patch_61">
+    <path d="M 168.2225 45.96675 
+L 184.2225 45.96675 
+L 184.2225 40.36675 
+L 168.2225 40.36675 
+z
+" style="fill: #c9c9c9"/>
+   </g>
+   <g id="text_53">
+    <text style="font: 8px 'DejaVu Sans'; text-anchor: start" x="190.6225" y="45.96675" transform="rotate(-0 190.6225 45.96675)">not localized (ambiguous)</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pea43579a18">
+   <rect x="154.3" y="98.43" width="294.04" height="98.805333"/>
+  </clipPath>
+  <clipPath id="p315daa1c3b">
+   <rect x="599.44" y="98.43" width="294.04" height="98.805333"/>
+  </clipPath>
+  <clipPath id="p846f1ec6b3">
+   <rect x="154.3" y="234.355333" width="294.04" height="247.013333"/>
+  </clipPath>
+  <clipPath id="p32a987087e">
+   <rect x="599.44" y="234.355333" width="294.04" height="247.013333"/>
+  </clipPath>
+  <clipPath id="paf5bcb0098">
+   <rect x="154.3" y="518.488667" width="294.04" height="98.805333"/>
+  </clipPath>
+  <clipPath id="p65d7a59429">
+   <rect x="599.44" y="518.488667" width="294.04" height="98.805333"/>
+  </clipPath>
+ </defs>
+</svg>
