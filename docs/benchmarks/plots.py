@@ -35,7 +35,17 @@ CLASSES = [
     ("me-real", "Methyl-K/R, biological*"),
     ("cit-real", "Citrullination, biological*"),
 ]
-LABEL = dict(CLASSES)
+# Biological sets of the second batch, drawn in their own figure.
+BIO_CLASSES = [
+    ("succK-real", "Succinyl-K, biological*"),
+    ("lacK-real", "Lactyl-K, biological*"),
+    ("pSTY-real", "Phospho-S/T/Y, biological*"),
+    ("acK-real", "Acetyl-K, biological*"),
+    ("ggK-ath", "GG-K, plant, biological*"),
+    ("hexnac-real", "HexNAc-S/T, biological*"),
+    ("cit-real2", "Citrullination, biological*"),
+]
+LABEL = dict(CLASSES + BIO_CLASSES)
 FOOT_REAL = "* biological sets have no ground truth: agreement with the identification engines' site"
 
 plt.rcParams.update(
@@ -170,32 +180,37 @@ SITE_ALGO = {
 CURVE_COLOUR = {"A1": "#8e6bd1", "A2": "#c94f9a", "A3": AQUA, "A4": BLUE, "A5p": ORANGE}
 
 
+def site_bars(ax, rows, cls, name, engines="sites reported by the search engines"):
+    """One panel: stacked bars of correct, false and not localized peptides for every method of a class."""
+    rs = [r for r in rows if r["cls"] == cls]
+    y = np.arange(len(rs))
+    cor = np.array([int(r["correct"]) for r in rs])
+    fal = np.array([int(r["false"]) for r in rs])
+    nol = np.array([int(r["not_localized"]) for r in rs])
+    ax.barh(y, cor, color=BLUE, height=0.7, label="correct site")
+    ax.barh(y, fal, left=cor, color=ORANGE, height=0.7, label="false site")
+    ax.barh(y, nol, left=cor + fal, color=TIE, height=0.7, label="not localized (ambiguous)")
+    total = int(rs[0]["peptides"])
+    for yi, c, f, r in zip(y, cor, fal, rs):
+        pct = 100 * f / (c + f) if f else 0.0
+        note = f"{c:,} correct" + (f", {f} false ({pct:.2g} %)" if f else ", 0 false")
+        ax.text(total * 1.02, yi, note, va="center", fontsize=7, color=TEXT)
+    ax.set_yticks(y, [SITE_ALGO[r["method"]] for r in rs], fontsize=7)
+    ax.invert_yaxis()
+    ax.set_xlim(0, total * 1.75)
+    ax.spines["left"].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+    se = int(rs[0]["se_sites"])
+    ax.set_title(f"{name}: {total:,} peptides, {se:,} {engines}", loc="left", fontsize=8.5)
+    ax.set_xticks([0, total], ["0", f"{total:,}"], fontsize=7)
+
+
 def sites():
     """Peptide sites per class: localized correctly, localized wrongly, not localized."""
     rows = read("sites.tsv")
     fig, axes = plt.subplots(4, 2, figsize=(10, 9.6))
     for ax, (cls, name) in zip(axes.flat, CLASSES):
-        rs = [r for r in rows if r["cls"] == cls]
-        y = np.arange(len(rs))
-        cor = np.array([int(r["correct"]) for r in rs])
-        fal = np.array([int(r["false"]) for r in rs])
-        nol = np.array([int(r["not_localized"]) for r in rs])
-        ax.barh(y, cor, color=BLUE, height=0.7, label="correct site")
-        ax.barh(y, fal, left=cor, color=ORANGE, height=0.7, label="false site")
-        ax.barh(y, nol, left=cor + fal, color=TIE, height=0.7, label="not localized (ambiguous)")
-        total = int(rs[0]["peptides"])
-        for yi, c, f, r in zip(y, cor, fal, rs):
-            pct = 100 * f / (c + f) if f else 0.0
-            note = f"{c:,} correct" + (f", {f} false ({pct:.2g} %)" if f else ", 0 false")
-            ax.text(total * 1.02, yi, note, va="center", fontsize=7, color=TEXT)
-        ax.set_yticks(y, [SITE_ALGO[r["method"]] for r in rs], fontsize=7)
-        ax.invert_yaxis()
-        ax.set_xlim(0, total * 1.75)
-        ax.spines["left"].set_visible(False)
-        ax.tick_params(axis="y", length=0)
-        se, conf = int(rs[0]["se_sites"]), int(rs[0]["se_conflicting"])
-        ax.set_title(f"{name}: {total:,} peptides, {se:,} sites reported by the search engines", loc="left", fontsize=8.5)
-        ax.set_xticks([0, total], ["0", f"{total:,}"], fontsize=7)
+        site_bars(ax, rows, cls, name)
     axes.flat[0].legend(loc="upper left", bbox_to_anchor=(0, 1.55), ncol=3, frameon=False, fontsize=8)
     fig.suptitle("Sites per peptide: the site of the best-scoring PSM of each peptide", x=0.01, ha="left", fontsize=11, y=1.03)
     fig.text(
@@ -207,6 +222,36 @@ def sites():
     )
     fig.tight_layout()
     save(fig, "sites")
+
+
+def sites_biological():
+    """Peptide sites per biological set of the second batch (one panel per class present in sites.tsv)."""
+    rows = read("sites.tsv")
+    present = {r["cls"] for r in rows}
+    classes = [c for c in BIO_CLASSES if c[0] in present]
+    n = len(classes)
+    nrow = (n + 1) // 2
+    height = [max(sum(r["cls"] == c[0] for r in rows) for c in classes[2 * i:2 * i + 2]) for i in range(nrow)]
+    fig, axes = plt.subplots(
+        nrow, 2, figsize=(11, 0.55 * sum(height) + 0.9 * nrow + 1.2), squeeze=False,
+        gridspec_kw={"height_ratios": height},
+    )
+    for ax, (cls, name) in zip(axes.flat, classes):
+        site_bars(ax, rows, cls, name, engines="engine sites")
+    for ax in axes.flat[n:]:
+        ax.set_visible(False)
+    fig.suptitle("Biological sets: sites per peptide, the site of the best-scoring PSM of each peptide",
+                 x=0.01, ha="left", fontsize=11, y=0.995)
+    handles, labels = axes.flat[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.0, 0.955), ncol=3, frameon=False, fontsize=8)
+    fig.text(
+        0.01, 0.0,
+        "A peptide is not localized when its best-scoring PSM is below the cutoff, is a tie, or its best PSMs disagree. "
+        "Engine sites: sites reported by the search engines.\n" + FOOT_REAL + ". A false site is a disagreement, not a proven error.",
+        fontsize=7.5, color=TEXT2, va="top",
+    )
+    fig.tight_layout(rect=(0, 0.0, 1, 0.92))
+    save(fig, "sitesbio")
 
 
 def sitecurve():
@@ -243,6 +288,7 @@ def sitecurve():
 
 def main():
     sites()
+    sites_biological()
     sitecurve()
     flr_calibration()
     cost()

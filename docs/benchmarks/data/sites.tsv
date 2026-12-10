@@ -18,3 +18,12 @@ pY	A2	phosphors (probability >= 0.99)	True	0.0	103	139	32	102	102	0	1
 pY	A3	lucxor (local FLR < 0.01)	True	1.0869565217391304	103	139	32	92	91	1	11
 pY	A4	localize (gap >= 20 dB)	True	0.0	103	139	32	102	102	0	1
 pY	A5p	localize --score lucxor (local FLR < 0.01)	True	0.0	103	139	32	102	102	0	1
+lacK-real	A4	localize (gap >= 20 dB)	False	1.0451786918408632	3152	3482	325	2966	2935	31	186
+lacK-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.03531073446327684	3152	3482	325	2832	2831	1	320
+pSTY-real	A1	ascore (AScore >= 20)	False	0.6550218340611353	2641	2868	210	1832	1820	12	809
+pSTY-real	A2	phosphors (probability >= 0.99)	False	1.5089163237311385	2641	2868	210	2187	2154	33	454
+pSTY-real	A3	lucxor (local FLR < 0.01)	False	3.911266783420899	2641	2868	210	1713	1646	67	928
+pSTY-real	A4	localize (gap >= 20 dB)	False	1.5569395017793595	2641	2868	210	2248	2213	35	393
+pSTY-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.0	2641	2868	210	1904	1904	0	737
+succK-real	A4	localize (gap >= 20 dB)	False	1.0130246020260492	5102	5627	519	4837	4788	49	265
+succK-real	A5p	localize --score lucxor (local FLR < 0.01)	False	0.0	5102	5627	519	4652	4652	0	450
