@@ -381,7 +381,7 @@ fn posterior_matches_pyprophet_arithmetic() {
         pep: 0.2,
         forms: vec![0],
     }];
-    let p = posterior(0.1, 2, &e, 0.0);
+    let p = posterior(0.1, 2, &e, 0.0).unwrap();
     let (f0, f1, h0) = (0.45 * 0.8, 0.45 * 0.2, 0.1 * 0.2);
     let z = f0 + f1 + h0;
     assert!((p.forms[0] - f0 / z).abs() < 1e-12);
@@ -391,7 +391,7 @@ fn posterior_matches_pyprophet_arithmetic() {
 
 #[test]
 fn no_evidence_gives_the_prior() {
-    let p = posterior(0.2, 4, &[], 0.0);
+    let p = posterior(0.2, 4, &[], 0.0).unwrap();
     for f in &p.forms {
         assert!((f - 0.2).abs() < 1e-12);
     }
@@ -446,7 +446,7 @@ fn posterior_matches_pyprophet_apply_bm() {
                     .collect(),
             })
             .collect();
-        let p = posterior(c["psm_pep"].as_f64().unwrap(), n, &ev, 0.0);
+        let p = posterior(c["psm_pep"].as_f64().unwrap(), n, &ev, 0.0).unwrap();
         let ours: Vec<f64> = p.forms.iter().copied().chain([p.h0]).collect();
         for space in ["posterior_log", "posterior_linear"] {
             let want = floats(&c[space]);
@@ -475,4 +475,140 @@ fn model_fdr_matches_pyprophet_compute_model_fdr() {
             peps[i]
         );
     }
+}
+
+/// Modifications `0..n` of distinct mass, each movable without losses.
+fn distinct_mods(n: usize) -> Vec<IpfMod> {
+    (0..n)
+        .map(|j| IpfMod {
+            mass_delta: 10.0 + j as f64,
+            neutral_losses: vec![],
+            fixed: false,
+            movable: true,
+        })
+        .collect()
+}
+
+fn alanines(n: usize, mods: &[(usize, u32)]) -> IpfPeptide {
+    IpfPeptide {
+        residues: (0..n)
+            .map(|i| IpfResidue {
+                residue: b'A',
+                mass: residue_mass(b'A'),
+                modification: mods.iter().find(|m| m.0 == i).map(|m| m.1),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn exactly_the_cap_is_not_truncated() {
+    let t = distinct_mods(11);
+    let m = masses(&t);
+    let mut mods = vec![(0, 0), (2, 1)];
+    mods.extend((2..11).map(|j| (2 * j - 1, j as u32)));
+    let input = alanines(21, &mods);
+    let accepts = |j: u32, i: usize| match j {
+        0 => i <= 2,
+        1 => i == 2,
+        _ => i == 2 * j as usize - 1 || i == 2 * j as usize,
+    };
+    let pl = Placements::new(&input, &m, |j, i| accepts(j, i).then_some(j));
+    assert_eq!((pl.forms.len(), pl.truncated), (MAX_PLACEMENTS, false));
+}
+
+#[test]
+fn identical_modifications_that_fill_their_sites_enumerate_fast() {
+    let t = table();
+    let m = masses(&t);
+    let all: Vec<usize> = (0..40).collect();
+    let input = pep(&"S".repeat(40), &all);
+    let pl = placements(&input, &m);
+    assert_eq!((pl.forms.len(), pl.truncated), (1, false));
+}
+
+#[test]
+fn a_site_ion_holds_every_placement_within_tolerance_of_it() {
+    let t: Vec<IpfMod> = [0.009, 0.018]
+        .iter()
+        .map(|&d| IpfMod {
+            mass_delta: d,
+            neutral_losses: vec![],
+            fixed: false,
+            movable: true,
+        })
+        .collect();
+    let m = masses(&t);
+    let form = |k: Option<u32>| IpfPeptide {
+        residues: [100.0, 300.0]
+            .iter()
+            .enumerate()
+            .map(|(i, &mass)| IpfResidue {
+                residue: b'X',
+                mass,
+                modification: if i == 0 { k } else { None },
+            })
+            .collect(),
+    };
+    let forms = [form(None), form(Some(0)), form(Some(1))];
+    let ions = site_ions(&forms, &m, 2, |_| 0.01);
+    let b1 = |mz: f64| {
+        let ion = ions.iter().find(|i| (i.mz - mz).abs() < 1e-9).unwrap();
+        let mut f = ion.forms.clone();
+        f.sort();
+        f
+    };
+    assert_eq!(b1(100.0 + PROTON_DA), vec![0, 1]);
+    assert_eq!(b1(100.018 + PROTON_DA), vec![1, 2]);
+}
+
+#[test]
+fn a_zero_intensity_peak_does_not_match() {
+    let t = table();
+    let m = masses(&t);
+    let pl = placements(&pep("ASATSK", &[1]), &m);
+    let mz = site_ions(&pl.forms, &m, 2, tol)[0].mz;
+    let peaks = [(mz, 0.0f32)];
+    let e = psm_evidence(&peaks, &peak_tiers(&peaks), &pl, &m, 2, tol).unwrap();
+    assert!(e.ions.iter().all(|i| !i.matched()));
+}
+
+#[test]
+fn a_tier_is_below_tiers() {
+    assert_eq!(Tier::new(TIERS - 1).map(Tier::get), Some(TIERS - 1));
+    assert_eq!(Tier::new(TIERS), None);
+}
+
+#[test]
+fn ion_evidence_overturns_a_prior_that_underflows() {
+    let e: IpfEvidence<u32> = IpfEvidence {
+        forms: vec![vec![1], vec![4]],
+        form_scores: vec![0.0, -4000.0],
+        ions: (0..100)
+            .map(|_| IonMatch {
+                forms: FormSet::from_indices(2, &[1]),
+                tier: Tier::new(0),
+                coelution: None,
+                height: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert_eq!(placement_prior(&e)[1], 0.0);
+    let model = IonPepModel {
+        matched: [1e-6; TIERS as usize],
+        unmatched: 0.5,
+        coelution: vec![],
+    };
+    assert_eq!(localize(0.0, &e, &model).best, 1);
+}
+
+#[test]
+fn no_posterior_without_likelihood() {
+    let against = |f: u32| Evidence {
+        pep: 0.0,
+        forms: vec![f],
+    };
+    assert_eq!(posterior(0.0, 2, &[against(0), against(1)], 0.0), None);
+    assert_eq!(posterior(0.2, 0, &[], 0.0), None);
 }

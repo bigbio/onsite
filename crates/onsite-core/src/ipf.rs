@@ -21,7 +21,7 @@ mod placements;
 mod posterior;
 
 pub use evidence::{
-    peak_group_evidence, peak_tiers, psm_evidence, FormSet, IonMatch, IpfEvidence,
+    peak_group_evidence, peak_tiers, psm_evidence, FormSet, IonMatch, IpfEvidence, Tier,
     MIN_PEAK_GROUP_SCANS, TIERS,
 };
 pub use groups::{pool_peak_groups, GroupCall, GroupMember};

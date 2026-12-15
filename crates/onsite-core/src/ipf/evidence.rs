@@ -9,6 +9,28 @@ use super::{IpfMasses, Placements};
 /// quarter.
 pub const TIERS: u8 = 4;
 
+/// An intensity tier below [`TIERS`]: 0 holds the most intense peaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tier(u8);
+
+impl Tier {
+    /// Tier `t`, `None` when `t` is not below [`TIERS`].
+    pub fn new(t: u8) -> Option<Self> {
+        (t < TIERS).then_some(Tier(t))
+    }
+
+    /// The tier as a number below [`TIERS`].
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Tier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// The fewest scans [`peak_group_evidence`] correlates traces over: a Pearson correlation of
 /// fewer points does not measure co-elution.
 pub const MIN_PEAK_GROUP_SCANS: usize = 3;
@@ -42,7 +64,7 @@ pub struct IonMatch {
     pub forms: FormSet,
     /// Intensity tier of the ion's peak in the PSM's spectrum, `None` without a peak or for
     /// peak-group evidence.
-    pub tier: Option<u8>,
+    pub tier: Option<Tier>,
     /// Co-elution of the ion's trace with its peak group (Pearson correlation), `None` for
     /// single-scan evidence or an ion without a peak at the peak group's centre.
     pub coelution: Option<f32>,
@@ -109,23 +131,25 @@ impl<M> IpfEvidence<M> {
 
 /// The intensity tier of each of `peaks` (m/z, intensity): its intensity rank in [`TIERS`]
 /// equal parts, 0 for the most intense.
-pub fn peak_tiers(peaks: &[(f64, f32)]) -> Vec<u8> {
+pub fn peak_tiers(peaks: &[(f64, f32)]) -> Vec<Tier> {
     let mut order: Vec<usize> = (0..peaks.len()).collect();
     order.sort_by(|&a, &b| peaks[b].1.total_cmp(&peaks[a].1));
-    let mut tier = vec![0u8; peaks.len()];
+    let mut tier = vec![Tier(0); peaks.len()];
     let n = peaks.len().max(1);
     for (rank, &i) in order.iter().enumerate() {
-        tier[i] = ((rank * TIERS as usize) / n) as u8;
+        tier[i] = Tier(((rank * TIERS as usize) / n) as u8);
     }
     tier
 }
 
-fn match_tier(peaks: &[(f64, f32)], tiers: &[u8], mz: f64, tol: f64) -> Option<u8> {
+/// The best tier of the peaks with positive intensity within `tol` of `mz`.
+fn match_tier(peaks: &[(f64, f32)], tiers: &[Tier], mz: f64, tol: f64) -> Option<Tier> {
     let i = peaks.partition_point(|p| p.0 < mz - tol);
     peaks[i..]
         .iter()
-        .zip(&tiers[i..])
+        .zip(tiers.get(i..)?)
         .take_while(|(p, _)| p.0 <= mz + tol)
+        .filter(|(p, _)| p.1 > 0.0)
         .map(|(_, &t)| t)
         .min()
 }
@@ -163,12 +187,12 @@ fn evidence(
 }
 
 /// The evidence of a PSM with `placements` in its centroided spectrum `peaks` (m/z ascending)
-/// with intensity `tiers` ([`peak_tiers`]): each site-determining ion takes the best tier of
-/// the peaks within `tol_da(mz)`. `None` with fewer than two placements. `form_scores` is left
-/// empty for the caller to fill.
+/// with intensity `tiers` ([`peak_tiers`], one per peak): each site-determining ion takes the
+/// best tier of the peaks with positive intensity within `tol_da(mz)`. `None` with fewer than
+/// two placements. `form_scores` is left empty for the caller to fill.
 pub fn psm_evidence(
     peaks: &[(f64, f32)],
-    tiers: &[u8],
+    tiers: &[Tier],
     placements: &Placements,
     masses: &IpfMasses<'_>,
     precursor_charge: u8,

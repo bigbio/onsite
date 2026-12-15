@@ -78,8 +78,10 @@ pub fn by_ions(
     }
 }
 
-/// The site-determining ions of `forms`: their b and y ions ([`by_ions`]) merged where
-/// consecutive m/z are within `tol_da(mz)`, without the ions every placement has.
+/// The site-determining ions of `forms`: their b and y ions ([`by_ions`]) grouped from the
+/// lowest m/z, each group at its lowest ion and holding the ions within `tol_da(mz)` above it,
+/// without the ions every placement has. A group's `forms` are the placements with an ion
+/// within tolerance of its m/z on either side, so an ion near two groups counts for both.
 pub fn site_ions(
     forms: &[IpfPeptide],
     masses: &IpfMasses<'_>,
@@ -94,19 +96,26 @@ pub fn site_ions(
     }
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<SiteIon> = Vec::new();
-    for (mz, kind, number, f) in all {
-        match out.last_mut() {
-            Some(last) if mz - last.mz <= tol_da(mz) => {
-                if !last.forms.contains(&f) {
-                    last.forms.push(f);
-                }
-            }
-            _ => out.push(SiteIon {
+    for &(mz, kind, number, _) in &all {
+        if out.last().is_none_or(|last| mz - last.mz > tol_da(mz)) {
+            out.push(SiteIon {
                 mz,
                 kind,
                 number,
-                forms: vec![f],
-            }),
+                forms: Vec::new(),
+            });
+        }
+    }
+    for ion in &mut out {
+        let low = ion.mz - tol_da(ion.mz);
+        let start = all.partition_point(|a| a.0 < low);
+        for &(_, _, _, f) in all[start..]
+            .iter()
+            .take_while(|a| a.0 - ion.mz <= tol_da(a.0))
+        {
+            if !ion.forms.contains(&f) {
+                ion.forms.push(f);
+            }
         }
     }
     let n = forms.len();

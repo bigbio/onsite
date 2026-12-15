@@ -87,6 +87,12 @@ fn enumerate(
     let same_as_prev: Vec<bool> = (0..sites.len())
         .map(|k| k > 0 && sites[k] == sites[k - 1])
         .collect();
+    let mut run_after = vec![0usize; sites.len()];
+    for k in (0..sites.len().saturating_sub(1)).rev() {
+        if same_as_prev[k + 1] {
+            run_after[k] = run_after[k + 1] + 1;
+        }
+    }
     let input_sites: Vec<usize> = (0..n)
         .filter(|&i| masses.movable(peptide.residues[i].modification))
         .collect();
@@ -94,6 +100,7 @@ fn enumerate(
         let mut e = Enum {
             sites: &sites,
             same_as_prev: &same_as_prev,
+            run_after: &run_after,
             base: &base,
             masses,
             input_sites: &input_sites,
@@ -127,6 +134,8 @@ fn enumerate(
 struct Enum<'a> {
     sites: &'a [Vec<(usize, u32)>],
     same_as_prev: &'a [bool],
+    /// How many of the following modifications are identical to each one, in a row.
+    run_after: &'a [usize],
     base: &'a [IpfResidue],
     masses: &'a IpfMasses<'a>,
     input_sites: &'a [usize],
@@ -139,8 +148,7 @@ struct Enum<'a> {
 
 impl Enum<'_> {
     fn rec(&mut self, k: usize, displacement: usize) {
-        if self.out.len() >= MAX_PLACEMENTS {
-            self.truncated = true;
+        if self.truncated {
             return;
         }
         if k == self.sites.len() {
@@ -151,6 +159,10 @@ impl Enum<'_> {
                 .collect();
             key.sort_unstable();
             if self.seen.insert(key) {
+                if self.out.len() >= MAX_PLACEMENTS {
+                    self.truncated = true;
+                    return;
+                }
                 let mut residues = self.base.to_vec();
                 for &(s, m) in &self.chosen {
                     residues[s].modification = Some(m);
@@ -159,11 +171,20 @@ impl Enum<'_> {
             }
             return;
         }
-        for &(s, m) in &self.sites[k] {
+        for (j, &(s, m)) in self.sites[k].iter().enumerate() {
             if self.chosen[..k].iter().any(|c| c.0 == s)
                 || (self.same_as_prev[k] && s < self.chosen[k - 1].0)
             {
                 continue;
+            }
+            if self.run_after[k] > 0 {
+                let left = self.sites[k][j + 1..]
+                    .iter()
+                    .filter(|t| !self.chosen[..k].iter().any(|c| c.0 == t.0))
+                    .count();
+                if left < self.run_after[k] {
+                    break;
+                }
             }
             let d = displacement + s.abs_diff(self.input_sites[k]);
             if d > self.max_displacement {

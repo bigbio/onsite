@@ -1,7 +1,7 @@
 //! The ion PEP model of IPF: the PEP of a site-determining ion by its intensity tier in one
 //! spectrum, or by its co-elution with its DIA peak group, learned from the run.
 
-use super::evidence::{IonMatch, IpfEvidence, TIERS};
+use super::evidence::{IonMatch, IpfEvidence, Tier, TIERS};
 
 /// The PEP of a site-determining ion ([`IonMatch`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +29,7 @@ impl IonPepModel {
         evidence: impl IntoIterator<Item = (&'a IpfEvidence<M>, u32)>,
     ) -> Self {
         let bins = TIERS as usize + 1;
-        let bin = |t: Option<u8>| t.map_or(bins - 1, |x| x as usize);
+        let bin = |t: Option<Tier>| t.map_or(bins - 1, |x| x.get() as usize);
         let (mut own, mut other) = (vec![1.0f64; bins], vec![1.0f64; bins]);
         let mut by_coelution: Vec<(f32, bool)> = Vec::new();
         for (e, label) in evidence {
@@ -81,7 +81,7 @@ impl IonPepModel {
             }
             _ => ion
                 .tier
-                .map_or(self.unmatched, |t| self.matched[t as usize]),
+                .map_or(self.unmatched, |t| self.matched[t.get() as usize]),
         }
     }
 }

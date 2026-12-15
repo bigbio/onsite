@@ -25,61 +25,101 @@ pub struct Localization {
 /// The prior share of each placement of `e`: a softmax of the placements' search scores with
 /// weight [`SEARCH_SCORE_WEIGHT`], uniform without finite scores for every placement.
 pub fn placement_prior<M>(e: &IpfEvidence<M>) -> Vec<f64> {
-    let n = e.forms.len();
-    if e.form_scores.len() != n || e.form_scores.iter().any(|s| !s.is_finite()) {
-        return vec![1.0 / n as f64; n];
-    }
-    let m = e
-        .form_scores
-        .iter()
-        .copied()
-        .fold(f32::NEG_INFINITY, f32::max) as f64;
-    let ex: Vec<f64> = e
-        .form_scores
-        .iter()
-        .map(|&s| (SEARCH_SCORE_WEIGHT * (s as f64 - m)).exp())
-        .collect();
-    let sum: f64 = ex.iter().sum();
+    let (_, ex, sum) = prior_terms(e);
     ex.into_iter().map(|x| x / sum).collect()
 }
 
+/// The prior of each placement of `e` before normalisation: its log (the weighted search score
+/// relative to the best, 0 under a uniform prior), its value, and the sum of the values.
+fn prior_terms<M>(e: &IpfEvidence<M>) -> (Vec<f64>, Vec<f64>, f64) {
+    let n = e.forms.len();
+    let log: Vec<f64> = if e.form_scores.len() != n || e.form_scores.iter().any(|s| !s.is_finite())
+    {
+        vec![0.0; n]
+    } else {
+        let m = e
+            .form_scores
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max) as f64;
+        e.form_scores
+            .iter()
+            .map(|&s| SEARCH_SCORE_WEIGHT * (s as f64 - m))
+            .collect()
+    };
+    let ex: Vec<f64> = log.iter().map(|x| x.exp()).collect();
+    let sum = ex.iter().sum();
+    (log, ex, sum)
+}
+
+fn ln(x: f64) -> f64 {
+    if x > 0.0 {
+        x.ln()
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
+/// The log of `1 - psm_pep` times the [`placement_prior`] of each placement of `e`. A prior
+/// that underflows to 0 takes its log from the search scores instead, so ion evidence can still
+/// overturn a large search-score gap.
+fn log_weights<M>(psm_pep: f64, e: &IpfEvidence<M>) -> Vec<f64> {
+    let (log, ex, sum) = prior_terms(e);
+    log.iter()
+        .zip(ex)
+        .map(|(&l, x)| {
+            let w = (1.0 - psm_pep) * (x / sum);
+            if w > 0.0 || psm_pep >= 1.0 {
+                ln(w)
+            } else {
+                (1.0 - psm_pep).ln() + l - sum.ln()
+            }
+        })
+        .collect()
+}
+
+/// The log of `1 - psm_pep` times a uniform prior over `n_forms` placements.
+fn uniform_log_weights(psm_pep: f64, n_forms: usize) -> Vec<f64> {
+    vec![ln((1.0 - psm_pep) * (1.0 / n_forms as f64)); n_forms]
+}
+
 /// Localizes a PSM with PEP `psm_pep` from its evidence `e` and the ion PEP `model`. Ties in
-/// posterior go to the placement with the earlier sites.
+/// posterior go to the placement with the earlier sites. When every hypothesis has zero
+/// likelihood, every placement gets posterior 0 and the call has PEP 1.
 pub fn localize<M>(psm_pep: f64, e: &IpfEvidence<M>, model: &IonPepModel) -> Localization {
-    let post = log_posterior(
+    let psm_pep = psm_pep.clamp(0.0, 1.0);
+    let n = e.forms.len();
+    let forms = log_posterior(
         psm_pep,
-        &placement_prior(e),
+        log_weights(psm_pep, e),
         e.ions.iter().map(|ion| (model.ion_pep(ion), ion)),
         |ion, h| ion.forms.contains(h),
         0.0,
-    );
-    let best = (0..post.forms.len())
+    )
+    .map_or_else(|| vec![0.0; n], |p| p.forms);
+    let best = (0..n)
         .max_by(|&a, &b| {
-            post.forms[a]
-                .total_cmp(&post.forms[b])
+            forms[a]
+                .total_cmp(&forms[b])
                 .then_with(|| e.forms[b].cmp(&e.forms[a]))
         })
         .unwrap_or(0);
-    let total: f64 = post.forms.iter().sum();
+    let top = forms.get(best).copied().unwrap_or(0.0);
+    let total: f64 = forms.iter().sum();
     Localization {
         best: best as u32,
-        pep: 1.0 - post.forms[best],
-        best_prob: if total > 0.0 {
-            post.forms[best] / total
-        } else {
-            0.0
-        },
-        forms: post.forms,
+        pep: 1.0 - top,
+        best_prob: if total > 0.0 { top / total } else { 0.0 },
+        forms,
     }
 }
 
 /// The posterior of `e`'s placements from its ion evidence alone: a uniform prior and a PSM
-/// PEP of 0.
-pub fn evidence_posterior<M>(e: &IpfEvidence<M>, model: &IonPepModel) -> Posterior {
-    let n = e.forms.len();
+/// PEP of 0. `None` as for [`posterior`].
+pub fn evidence_posterior<M>(e: &IpfEvidence<M>, model: &IonPepModel) -> Option<Posterior> {
     log_posterior(
         0.0,
-        &vec![1.0 / n as f64; n],
+        uniform_log_weights(0.0, e.forms.len()),
         e.ions.iter().map(|ion| (model.ion_pep(ion), ion)),
         |ion, h| ion.forms.contains(h),
         0.0,
@@ -107,27 +147,38 @@ pub struct Posterior {
 /// The posterior of `n_forms` placements under a uniform prior, as PyProphet `apply_bm`: prior
 /// `h0 = psm_pep`, placement `(1 - psm_pep) / n_forms`; each piece of evidence multiplies the
 /// placements that have it by `1 - pep` and the others, `h0` included, by `pep`, clipped to
-/// `[epsilon, 1 - epsilon]` when `epsilon > 0`.
-pub fn posterior(psm_pep: f64, n_forms: usize, evidence: &[Evidence], epsilon: f64) -> Posterior {
-    assert!(n_forms > 0, "a PSM has at least its own peptidoform");
+/// `[epsilon, 1 - epsilon]` when `epsilon > 0`. `None` without placements, or when every
+/// hypothesis has zero likelihood (evidence of PEP 0 against each of them, with `epsilon` 0),
+/// where no posterior exists.
+pub fn posterior(
+    psm_pep: f64,
+    n_forms: usize,
+    evidence: &[Evidence],
+    epsilon: f64,
+) -> Option<Posterior> {
+    let psm_pep = psm_pep.clamp(0.0, 1.0);
     log_posterior(
         psm_pep,
-        &vec![1.0 / n_forms as f64; n_forms],
+        uniform_log_weights(psm_pep, n_forms),
         evidence.iter().map(|e| (e.pep, e)),
         |e, h| e.forms.contains(&h),
         epsilon,
     )
 }
 
+/// The posterior from the log weight of each placement (`ln((1 - psm_pep) * prior)`) and of
+/// `h0` (`ln(psm_pep)`), with `psm_pep` already in `[0, 1]`.
 fn log_posterior<T>(
     psm_pep: f64,
-    prior: &[f64],
+    mut l: Vec<f64>,
     evidence: impl Iterator<Item = (f64, T)>,
     maps: impl Fn(&T, u32) -> bool,
     epsilon: f64,
-) -> Posterior {
-    let n_forms = prior.len();
-    assert!(n_forms > 0, "a PSM has at least its own peptidoform");
+) -> Option<Posterior> {
+    let n_forms = l.len();
+    if n_forms == 0 {
+        return None;
+    }
     let clip = |e: f64| {
         if epsilon > 0.0 {
             e.clamp(epsilon, 1.0 - epsilon)
@@ -135,9 +186,6 @@ fn log_posterior<T>(
             e
         }
     };
-    let ln = |x: f64| if x > 0.0 { x.ln() } else { f64::NEG_INFINITY };
-    let psm_pep = psm_pep.clamp(0.0, 1.0);
-    let mut l: Vec<f64> = prior.iter().map(|p| ln((1.0 - psm_pep) * p)).collect();
     l.push(ln(psm_pep));
     for (pep, item) in evidence {
         let (for_, against) = (ln(clip(1.0 - pep)), ln(clip(pep)));
@@ -148,10 +196,7 @@ fn log_posterior<T>(
     }
     let mx = l.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !mx.is_finite() {
-        return Posterior {
-            forms: vec![0.0; n_forms],
-            h0: 0.0,
-        };
+        return None;
     }
     for x in &mut l {
         *x = (*x - mx).exp();
@@ -162,7 +207,7 @@ fn log_posterior<T>(
     for x in &mut l {
         *x /= z;
     }
-    Posterior { forms: l, h0 }
+    Some(Posterior { forms: l, h0 })
 }
 
 /// The q-value of each of `peps` as PyProphet `compute_model_fdr`: the mean PEP of every PEP
