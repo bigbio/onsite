@@ -82,3 +82,9 @@
   year: 2009
   journal: Journal of the American Society for Mass Spectrometry
   doi: 10.1016/j.jasms.2008.12.012
+- key: rosenberger2017_ipf
+  authors: Rosenberger G, Liu Y, Röst HL, Ludwig C, Buil A, Bensimon A, Soste M, Spector TD, Dermitzakis ET, Collins BC, Malmström L, Aebersold R
+  title: Inference and quantification of peptidoforms in large sample cohorts by SWATH-MS
+  year: 2017
+  journal: Nature Biotechnology
+  doi: 10.1038/nbt.3908

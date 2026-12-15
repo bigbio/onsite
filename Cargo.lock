@@ -784,6 +784,7 @@ dependencies = [
  "log",
  "rayon",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
