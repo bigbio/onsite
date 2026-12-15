@@ -3,6 +3,7 @@
 pub mod ascore;
 pub mod chemistry;
 pub mod decoy_flr;
+pub mod ipf;
 pub mod localize;
 pub mod lucxor;
 pub mod merge;
