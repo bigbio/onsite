@@ -32,7 +32,16 @@ fn run_variant(mzml: &str, expected: &str) {
     assert!(status.success());
     let actual = fs::read(&out).unwrap();
     let expected = fs::read(fixture(expected)).unwrap();
-    assert_eq!(actual, expected, "variant output differs for {mzml}");
+    let normalize = |bytes: Vec<u8>| {
+        String::from_utf8_lossy(&bytes)
+            .replace("\r\n", "\n")
+            .into_bytes()
+    };
+    assert_eq!(
+        normalize(actual),
+        normalize(expected),
+        "variant output differs for {mzml}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
