@@ -320,3 +320,123 @@ fn unlimited_isoforms_are_capped_and_counted() {
     assert_eq!(stats.unscored, 1);
     assert_eq!(stats.too_many_isoforms, 1);
 }
+
+const TMT_A: &str = "[UNIMOD:2016]-AGK[UNIMOD:1]PEPTIDEK[UNIMOD:2016]R";
+const TMT_B: &str = "[UNIMOD:2016]-AGK[UNIMOD:2016]PEPTIDEK[UNIMOD:1]R";
+
+#[test]
+fn a_label_on_a_target_residue_makes_the_other_lysine_a_candidate() {
+    let seq = PeptideSequence::parse(TMT_A).unwrap();
+    for (truth, best) in [(TMT_A, 2usize), (TMT_B, 10usize)] {
+        let spec = ladder_spectrum(truth, 2, &[]);
+        let res = localize(&seq, &spec, rule(1), &LocalizeConfig::default()).unwrap();
+        assert!(res.ambiguous, "{truth}");
+        assert_eq!(res.sites, vec![2, 10], "{truth}");
+        assert_eq!(res.num_mods, 1);
+        assert_eq!(res.best_sites, vec![best], "{truth}");
+        let p = res.probabilities[res.sites.iter().position(|&s| s == best).unwrap()];
+        assert!(p > 0.9, "{truth}: {:?}", res.probabilities);
+    }
+}
+
+#[test]
+fn swap_candidates_keep_assigned_from_the_input_and_carry_scores() {
+    let seq = PeptideSequence::parse(TMT_A).unwrap();
+    let spec = ladder_spectrum(TMT_B, 2, &[]);
+    let res = localize(&seq, &spec, rule(1), &LocalizeConfig::default()).unwrap();
+    let cands = site_candidates(&seq, rule(1), &res, 1, false);
+    assert_eq!(cands.len(), 2);
+    assert_eq!(cands[0].position, 3);
+    assert!(cands[0].assigned);
+    assert_eq!(cands[1].position, 11);
+    assert!(!cands[1].assigned, "assigned follows the input peptidoform");
+    assert!(cands[1].probability.unwrap() > 0.9);
+    assert!(cands[1]
+        .scores
+        .iter()
+        .any(|s| s.score_name == SITE_DELTA_SCORE));
+}
+
+#[test]
+fn glygly_on_a_labelled_lysine_swaps_like_acetyl() {
+    let first = "[UNIMOD:2016]-AGK[UNIMOD:121]PEPTIDEK[UNIMOD:2016]R";
+    let second = "[UNIMOD:2016]-AGK[UNIMOD:2016]PEPTIDEK[UNIMOD:121]R";
+    let seq = PeptideSequence::parse(first).unwrap();
+    for (truth, best) in [(first, 2usize), (second, 10usize)] {
+        let spec = ladder_spectrum(truth, 2, &[]);
+        let res = localize(&seq, &spec, rule(121), &LocalizeConfig::default()).unwrap();
+        assert!(res.ambiguous, "{truth}");
+        assert_eq!(res.sites, vec![2, 10], "{truth}");
+        assert_eq!(res.best_sites, vec![best], "{truth}");
+    }
+}
+
+#[test]
+fn a_bare_lysine_is_not_a_candidate_in_swap_mode() {
+    let pf = "AGK[UNIMOD:1]PEPKTIDEK[UNIMOD:2016]R";
+    let seq = PeptideSequence::parse(pf).unwrap();
+    let spec = ladder_spectrum(pf, 2, &[]);
+    let res = localize(&seq, &spec, rule(1), &LocalizeConfig::default()).unwrap();
+    assert_eq!(res.sites, vec![2, 11]);
+}
+
+#[test]
+fn without_a_label_every_lysine_is_still_a_candidate() {
+    let pf = "AGK[UNIMOD:1]PEPKTIDEKR";
+    let seq = PeptideSequence::parse(pf).unwrap();
+    let spec = ladder_spectrum(pf, 2, &[]);
+    let res = localize(&seq, &spec, rule(1), &LocalizeConfig::default()).unwrap();
+    assert_eq!(res.sites, vec![2, 6, 11]);
+}
+
+#[test]
+fn labels_elsewhere_do_not_change_phospho_localization() {
+    let input = "[UNIMOD:2016]-AGSPET[UNIMOD:21]LK[UNIMOD:2016]R";
+    let truth = "[UNIMOD:2016]-AGS[UNIMOD:21]PETLK[UNIMOD:2016]R";
+    let seq = PeptideSequence::parse(input).unwrap();
+    let spec = ladder_spectrum(truth, 2, &[]);
+    let res = localize(&seq, &spec, rule(21), &LocalizeConfig::default()).unwrap();
+    assert_eq!(res.sites, vec![2, 5]);
+    assert_eq!(res.best_sites, vec![2]);
+    assert!(res.probabilities[0] > 0.9, "{:?}", res.probabilities);
+}
+
+#[test]
+fn the_batch_counts_the_psms_scored_in_swap_mode() {
+    let spec = ladder_spectrum(TMT_B, 2, &[]);
+    let mk = |pf: &str| PsmRecord {
+        row_index: 0,
+        sequence: String::new(),
+        peptidoform: pf.to_string(),
+        modifications: Vec::new(),
+        precursor_charge: 2,
+        posterior_error_probability: 0.0,
+        is_decoy: false,
+        calculated_mz: 0.0,
+        observed_mz: 0.0,
+        reference_file_name: String::new(),
+        scan: 1,
+        rt: 0.0,
+        spectrum_reference: String::new(),
+        score: 0.0,
+        score_type: String::new(),
+        higher_score_better: true,
+        hit_index: 0,
+        search_rank: None,
+        peptide_identification_index: 0,
+        psm_metavalues: Vec::new(),
+        spectrum_metavalues: Vec::new(),
+        run_identifier: String::new(),
+        additional_scores: Vec::new(),
+        protein_accessions: Vec::new(),
+    };
+    let psms = vec![mk(TMT_A), mk("AGK[UNIMOD:1]PEPTIDEKR")];
+    let (_, stats) = run_localize_batch(
+        &psms,
+        |_| Some(&spec),
+        &[rule(1)],
+        &LocalizeConfig::default(),
+    );
+    assert_eq!(stats.label_swapped, 1);
+    assert_eq!(stats.ambiguous, 2);
+}

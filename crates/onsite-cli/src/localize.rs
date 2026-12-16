@@ -197,13 +197,14 @@ fn log_lucxor_summary(stats: &LucXorRunStats) {
         .collect();
     log::info!(
         target: "summary",
-        "lucxor scoring: with_target={} training_psms={} flr_real={} flr_decoy={} decoy_permutations={} relocated={} unresolved_mods={} skipped_classes=[{}]",
+        "lucxor scoring: with_target={} training_psms={} flr_real={} flr_decoy={} decoy_permutations={} relocated={} label_swapped={} unresolved_mods={} skipped_classes=[{}]",
         stats.phospho,
         stats.training_psms,
         stats.flr_real_count,
         stats.flr_decoy_count,
         stats.decoy_permutations,
         stats.relocated,
+        stats.label_swapped,
         stats.unresolved_mods,
         skipped.join(",")
     );
@@ -294,7 +295,7 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
     };
     log::info!(
         target: "summary",
-        "localize complete: total={} with_target={} ambiguous={} unambiguous={} unscored={} missing_spectrum={} parse_errors={} best_decoy={} relocated={} score_time={score_secs:.3}s per_1000_psms={per_k:.3}s total_time={total_secs:.3}s -> {out}",
+        "localize complete: total={} with_target={} ambiguous={} unambiguous={} unscored={} missing_spectrum={} parse_errors={} best_decoy={} relocated={} label_swapped={} score_time={score_secs:.3}s per_1000_psms={per_k:.3}s total_time={total_secs:.3}s -> {out}",
         stats.total,
         stats.with_target,
         stats.ambiguous,
@@ -304,6 +305,7 @@ fn log_summary(stats: &LocalizeRunStats, score_secs: f64, total_secs: f64, out: 
         stats.parse_errors,
         stats.best_decoy,
         stats.relocated,
+        stats.label_swapped,
     );
     if stats.too_many_isoforms > 0 {
         log::warn!(

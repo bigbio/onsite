@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use crate::chemistry::PeptideSequence;
 use crate::phosphors::{score_isomer_space, PhosphoRSConfig};
 use crate::psm::{AdditionalScore, ModificationCandidate, PsmRecord};
-use crate::ptm::PtmRule;
+use crate::ptm::{label_swap, PtmRule};
 use crate::spectrum::{PreparedBackbone, Spectrum};
 use crate::stats::binomial_coeff_u64;
 
@@ -149,21 +149,30 @@ enum Unscored {
 /// Localize the `rule` modifications of `seq` on `spectrum`. `None` when the peptide carries no
 /// such modification, has fewer candidate sites than modifications, has more isoforms than
 /// `max_permutations` ([`ISOFORM_SAFETY_CAP`] when it is 0), or cannot be scored.
+///
+/// When a target residue of `rule` carries an isobaric label ([`crate::ptm::LABEL_UNIMODS`]) the
+/// PSM is scored in label-swap mode ([`label_swap`]): the candidates are the target residues
+/// that carry the modification or the label, and an isoform that moves the modification gives
+/// the label to the residue it leaves.
 pub fn localize(
     seq: &PeptideSequence,
     spectrum: &Spectrum,
     rule: &'static PtmRule,
     config: &LocalizeConfig,
 ) -> Option<SiteResult> {
-    localize_checked(seq, spectrum, rule, config).ok()
+    localize_checked(seq, spectrum, rule, config)
+        .ok()
+        .map(|(result, _)| result)
 }
 
+/// [`localize`] with the reason when there is no result, and whether the PSM was scored in
+/// label-swap mode.
 fn localize_checked(
     seq: &PeptideSequence,
     spectrum: &Spectrum,
     rule: &'static PtmRule,
     config: &LocalizeConfig,
-) -> Result<SiteResult, Unscored> {
+) -> Result<(SiteResult, bool), Unscored> {
     if !config.fragment_tolerance.is_finite()
         || config.fragment_tolerance <= 0.0
         || spectrum.is_empty()
@@ -174,15 +183,23 @@ fn localize_checked(
     if num_mods == 0 {
         return Err(Unscored::Other);
     }
-    let base = without_rule(seq, rule);
+    let plain = without_rule(seq, rule);
+    let swap = label_swap(seq, &plain, |aa| rule.is_target_residue(aa));
+    let base = swap.as_ref().map_or(&plain, |s| &s.base);
+    let label_mass = swap.as_ref().map_or(0.0, |s| s.label_mass);
     let potential_sites: Vec<usize> = base
         .residues
         .iter()
         .enumerate()
         .filter_map(|(i, &aa)| {
-            let candidate =
-                rule.is_target_residue(aa) || (config.add_decoys && rule.is_decoy_residue(aa));
-            (candidate && !base.has_non_info_mod_at(i)).then_some(i)
+            let is_target = rule.is_target_residue(aa);
+            if !is_target && !(config.add_decoys && rule.is_decoy_residue(aa)) {
+                return None;
+            }
+            if let (true, Some(s)) = (is_target, &swap) {
+                return s.sites.contains(&i).then_some(i);
+            }
+            (!base.has_non_info_mod_at(i)).then_some(i)
         })
         .collect();
     if potential_sites.len() < num_mods {
@@ -195,7 +212,7 @@ fn localize_checked(
     let diagnostic_ions = count_diagnostic_ions(spectrum, rule, config);
 
     if potential_sites.len() == num_mods {
-        return Ok(SiteResult {
+        let result = SiteResult {
             probabilities: vec![1.0; num_mods],
             deltas: vec![None; num_mods],
             best_sites: potential_sites.clone(),
@@ -204,7 +221,8 @@ fn localize_checked(
             num_mods,
             ambiguous: false,
             diagnostic_ions,
-        });
+        };
+        return Ok((result, swap.is_some()));
     }
 
     let n_combos = binomial_coeff_u64(potential_sites.len(), num_mods);
@@ -218,8 +236,13 @@ fn localize_checked(
     if n_combos > limit {
         return Err(Unscored::TooManyIsoforms);
     }
-    let backbone =
-        PreparedBackbone::from_rule(&base, rule, config.add_decoys).map_err(|_| Unscored::Other)?;
+    let backbone = PreparedBackbone::from_rule_with_label(
+        base,
+        rule,
+        config.add_decoys,
+        label_mass,
+    )
+    .map_err(|_| Unscored::Other)?;
     let accum = score_isomer_space(
         &backbone,
         &potential_sites,
@@ -250,7 +273,7 @@ fn localize_checked(
         .zip(accum.best_pep_without.iter())
         .map(|(with, without)| with.map(|bw| without.map_or(bw, |bwo| bw - bwo)))
         .collect();
-    Ok(SiteResult {
+    let result = SiteResult {
         sites: potential_sites,
         decoy,
         probabilities,
@@ -259,7 +282,8 @@ fn localize_checked(
         num_mods,
         ambiguous: true,
         diagnostic_ions,
-    })
+    };
+    Ok((result, swap.is_some()))
 }
 
 /// QPX candidates for one localization result. `assigned` follows the input peptidoform; one
@@ -387,6 +411,8 @@ pub struct LocalizeRunStats {
     pub relocated: usize,
     /// Localizations skipped for having more isoforms than the limit (also in `unscored`).
     pub too_many_isoforms: usize,
+    /// Localizations scored in label-swap mode (also in `ambiguous` or `unambiguous`).
+    pub label_swapped: usize,
 }
 
 impl LocalizeRunStats {
@@ -402,6 +428,7 @@ impl LocalizeRunStats {
         self.best_decoy += other.best_decoy;
         self.relocated += other.relocated;
         self.too_many_isoforms += other.too_many_isoforms;
+        self.label_swapped += other.label_swapped;
     }
 }
 
@@ -412,6 +439,7 @@ struct Tally {
     unambiguous: usize,
     unscored: usize,
     too_many_isoforms: usize,
+    label_swapped: usize,
     missing_spectrum: bool,
     parse_error: bool,
     best_decoy: usize,
@@ -452,7 +480,10 @@ where
     let mut group = 1i32;
     for rule in active {
         let res = match localize_checked(&seq, spectrum, rule, config) {
-            Ok(res) => res,
+            Ok((res, swapped)) => {
+                t.label_swapped += usize::from(swapped);
+                res
+            }
             Err(reason) => {
                 t.unscored += 1;
                 t.too_many_isoforms += usize::from(reason == Unscored::TooManyIsoforms);
@@ -511,6 +542,7 @@ where
         stats.unambiguous += t.unambiguous;
         stats.unscored += t.unscored;
         stats.too_many_isoforms += t.too_many_isoforms;
+        stats.label_swapped += t.label_swapped;
         stats.missing_spectrum += usize::from(t.missing_spectrum);
         stats.parse_errors += usize::from(t.parse_error);
         stats.best_decoy += t.best_decoy;

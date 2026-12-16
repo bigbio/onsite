@@ -19,6 +19,7 @@ use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
 use crate::lucxor::target::LucXorTarget;
 use crate::proforma::Modification;
 use crate::psm::{format_py_site_dict, MetaValue, PsmRecord};
+use crate::ptm::{is_label, label_swap, LabelSwap};
 use crate::spectrum::Spectrum;
 use crate::stats::{binomial_coeff_u64, for_each_combination};
 
@@ -45,6 +46,9 @@ pub struct LucXorRunStats {
     /// PTM-table targets: PSMs that carry the target and another modification of unknown mass;
     /// they are not localized.
     pub unresolved_mods: usize,
+    /// PTM-table targets: PSMs that carry the target and were scored in label-swap mode
+    /// ([`crate::ptm::label_swap`]).
+    pub label_swapped: usize,
     /// The distinct unknown modification names behind `unresolved_mods`, sorted; each is logged
     /// once per run.
     pub unresolved_mod_names: Vec<String>,
@@ -66,6 +70,7 @@ impl LucXorRunStats {
         self.errors += other.errors;
         self.decoy_permutations += other.decoy_permutations;
         self.unresolved_mods += other.unresolved_mods;
+        self.label_swapped += other.label_swapped;
         for name in &other.unresolved_mod_names {
             if !self.unresolved_mod_names.contains(name) {
                 self.unresolved_mod_names.push(name.clone());
@@ -92,6 +97,7 @@ struct PreparedPsm {
     num_rps: usize,
     is_unambiguous: bool,
     has_target: bool,
+    swap: Option<LabelSwap>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,18 +306,55 @@ fn unresolved_mod_names(target: &LucXorTarget, seq: &PeptideSequence) -> Vec<Str
     names
 }
 
-/// Candidate target sites and decoy sites of `seq` (0-based residue indices).
-fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>, Vec<usize>) {
-    let base = target
-        .uses_exact_other_mods()
-        .then(|| target.without_target(seq));
+/// The label-swap view of `seq` for a PTM-table `target`: `None` unless a target residue
+/// carries an isobaric label (see [`label_swap`]). The phospho target never swaps.
+fn label_swap_plan(target: &LucXorTarget, seq: &PeptideSequence) -> Option<LabelSwap> {
+    if !target.uses_exact_other_mods() {
+        return None;
+    }
+    let labelled = seq
+        .residues
+        .iter()
+        .zip(seq.residue_mods.iter())
+        .any(|(&aa, mods)| target.is_target_residue(aa) && mods.iter().any(is_label));
+    if !labelled {
+        return None;
+    }
+    label_swap(seq, &target.without_target(seq), |aa| {
+        target.is_target_residue(aa)
+    })
+}
+
+/// Candidate target sites and decoy sites of `seq` (0-based residue indices). In label-swap
+/// mode the target sites are those of `swap`.
+fn candidate_sites(
+    target: &LucXorTarget,
+    seq: &PeptideSequence,
+    swap: Option<&LabelSwap>,
+) -> (Vec<usize>, Vec<usize>) {
+    let owned;
+    let base: Option<&PeptideSequence> = match swap {
+        Some(s) => Some(&s.base),
+        None if target.uses_exact_other_mods() => {
+            owned = target.without_target(seq);
+            Some(&owned)
+        }
+        None => None,
+    };
     let mut real = Vec::new();
     let mut decoy = Vec::new();
     for (i, &aa) in seq.residues.iter().enumerate() {
-        if base.as_ref().is_some_and(|b| b.has_non_info_mod_at(i)) {
+        let is_target = target.is_target_residue(aa);
+        if let (true, Some(s)) = (is_target, swap) {
+            if s.sites.contains(&i) {
+                real.push(i);
+            }
             continue;
         }
-        if target.is_target_residue(aa) {
+        if base.is_some_and(|b| b.has_non_info_mod_at(i)) {
+            continue;
+        }
+        if is_target {
             real.push(i);
         } else if target.is_decoy_residue(aa) {
             decoy.push(i);
@@ -326,11 +369,16 @@ type Prepared<'a> = (PrepareOutcome, Option<&'a Spectrum>, Vec<String>);
 
 /// For PTM-table targets, the unknown modification names of a PSM that carries the target and
 /// cannot be scored because of them; empty otherwise.
-fn unresolved_for_target(target: &LucXorTarget, seq: &PeptideSequence, valid: bool) -> Vec<String> {
+fn unresolved_for_target(
+    target: &LucXorTarget,
+    seq: &PeptideSequence,
+    valid: bool,
+    swap: Option<&LabelSwap>,
+) -> Vec<String> {
     if !target.uses_exact_other_mods() || target.count_events(seq) == 0 {
         return Vec::new();
     }
-    if valid && other_mod_masses(target, seq).is_some() {
+    if valid && other_mod_masses(target, seq, swap).is_some() {
         return Vec::new();
     }
     unresolved_mod_names(target, seq)
@@ -361,7 +409,9 @@ where
                 }
             };
             let validation = seq.validate_modifications();
-            let unresolved = unresolved_for_target(target, &seq, validation.is_ok());
+            let swap = label_swap_plan(target, &seq);
+            let unresolved =
+                unresolved_for_target(target, &seq, validation.is_ok(), swap.as_ref());
             if !unresolved.is_empty() {
                 return (PrepareOutcome::Error, None, unresolved);
             }
@@ -378,7 +428,7 @@ where
                 return (PrepareOutcome::Error, None, Vec::new());
             };
 
-            let num_pps = candidate_sites(target, &seq).0.len();
+            let num_pps = candidate_sites(target, &seq, swap.as_ref()).0.len();
             let num_rps = target.count_events(&seq);
             let has_target = num_rps > 0;
             let is_unambiguous = num_pps == num_rps;
@@ -394,6 +444,7 @@ where
                     num_rps,
                     is_unambiguous,
                     has_target,
+                    swap,
                 })),
                 if has_target { Some(spec_raw) } else { None },
                 Vec::new(),
@@ -686,9 +737,14 @@ where
     let flr_real_count = flr_calc.real_scores.len();
     let flr_decoy_count = flr_calc.decoy_scores.len();
 
+    let label_swapped = prepared
+        .iter()
+        .filter(|o| matches!(o, PrepareOutcome::Ready(p) if p.has_target && p.swap.is_some()))
+        .count();
     let stats = LucXorRunStats {
         total: psms.len(),
         phospho: target_count,
+        label_swapped,
         training_psms,
         flr_real_count,
         flr_decoy_count,
@@ -724,6 +780,8 @@ struct Round1ScoringContext<'a> {
     cumsum: Vec<f64>,
     total_unmod_mass: f64,
     other_masses: OtherModMasses,
+    real_mass: f64,
+    decoy_mass: f64,
     target_prefix: Vec<usize>,
     total_targets: usize,
     spec: &'a LucXorSpectrum,
@@ -751,9 +809,14 @@ fn mods_mass<'m>(
 }
 
 /// For the phospho target every residue with another modification adds one oxidation; for
-/// PTM-table targets the exact masses of the other residue and terminal modifications are used.
-/// `None` when a modification mass is unknown.
-fn other_mod_masses(target: &LucXorTarget, seq: &PeptideSequence) -> Option<OtherModMasses> {
+/// PTM-table targets the exact masses of the other residue and terminal modifications are used,
+/// with the label on every candidate in label-swap mode. `None` when a modification mass is
+/// unknown.
+fn other_mod_masses(
+    target: &LucXorTarget,
+    seq: &PeptideSequence,
+    swap: Option<&LabelSwap>,
+) -> Option<OtherModMasses> {
     let n = seq.len();
     if !target.uses_exact_other_mods() {
         let mut ox_prefix = vec![0usize; n + 1];
@@ -771,7 +834,14 @@ fn other_mod_masses(target: &LucXorTarget, seq: &PeptideSequence) -> Option<Othe
             .collect();
         return Some(OtherModMasses { b, y });
     }
-    let base = target.without_target(seq);
+    let owned;
+    let base = match swap {
+        Some(s) => &s.base,
+        None => {
+            owned = target.without_target(seq);
+            &owned
+        }
+    };
     let mut residue = Vec::with_capacity(n);
     for (i, &aa) in base.residues.iter().enumerate() {
         let mods = base.residue_mods[i]
@@ -855,12 +925,9 @@ fn score_combo(
     scratch.ion_types.clear();
 
     let (mod_mass, nl_masses) = if is_decoy {
-        (
-            ctx.target.decoy_mass,
-            ctx.target.decoy_neutral_losses.as_slice(),
-        )
+        (ctx.decoy_mass, ctx.target.decoy_neutral_losses.as_slice())
     } else {
-        (ctx.target.mass, ctx.target.neutral_losses.as_slice())
+        (ctx.real_mass, ctx.target.neutral_losses.as_slice())
     };
     let min_mz = ctx.config.min_mz;
     for z in 1..ctx.max_z {
@@ -977,7 +1044,9 @@ fn score_psm_round1(
     }
     let total_unmod_mass = cumsum[n];
 
-    let Some(other_masses) = other_mod_masses(target, &prep.seq) else {
+    let swap = prep.swap.as_ref();
+    let label_mass = swap.map_or(0.0, |s| s.label_mass);
+    let Some(other_masses) = other_mod_masses(target, &prep.seq, swap) else {
         return empty_round1_outcome();
     };
 
@@ -986,7 +1055,7 @@ fn score_psm_round1(
         target_prefix[i + 1] = target_prefix[i] + usize::from(target.is_target_residue(aa));
     }
     let total_targets = target_prefix[n];
-    let (real_sites, decoy_sites) = candidate_sites(target, &prep.seq);
+    let (real_sites, decoy_sites) = candidate_sites(target, &prep.seq, swap);
 
     const UNBOUNDED_SAFETY_CAP: u64 = 1_000_000;
     let perm_limit = if config.max_num_perm == 0 {
@@ -1016,6 +1085,8 @@ fn score_psm_round1(
         cumsum,
         total_unmod_mass,
         other_masses,
+        real_mass: target.mass - label_mass,
+        decoy_mass: target.decoy_mass - label_mass,
         target_prefix,
         total_targets,
         spec,
@@ -1138,8 +1209,16 @@ fn build_localized_sequence(
     if !r1.has_real_perms {
         return prep.seq.clone();
     }
-    let mut localized = target.without_target(&prep.seq);
+    let mut localized = match &prep.swap {
+        Some(s) => s.base.clone(),
+        None => target.without_target(&prep.seq),
+    };
     for &pos in &r1.best_sites {
+        if prep.swap.is_some() {
+            if let Some(slot) = localized.residue_mods.get_mut(pos) {
+                slot.retain(|m| !is_label(m));
+            }
+        }
         let aa = localized.residues[pos];
         localized.add_residue_mod(pos, target.site_modification(aa));
     }
