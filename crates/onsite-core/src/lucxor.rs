@@ -410,8 +410,7 @@ where
             };
             let validation = seq.validate_modifications();
             let swap = label_swap_plan(target, &seq);
-            let unresolved =
-                unresolved_for_target(target, &seq, validation.is_ok(), swap.as_ref());
+            let unresolved = unresolved_for_target(target, &seq, validation.is_ok(), swap.as_ref());
             if !unresolved.is_empty() {
                 return (PrepareOutcome::Error, None, unresolved);
             }

@@ -258,13 +258,9 @@ fn lucxor_localizes_acetyl_on_labelled_lysines() {
 fn the_localized_peptidoform_keeps_the_label_on_the_vacated_lysine() {
     let mut d = data(true);
     let target = LucXorTarget::from_rule(rule(), "HCD");
-    let stats = run_lucxor_target_batch(
-        &mut d.psms,
-        |p| d.spectra.get(&p.scan),
-        &target,
-        &config(),
-    )
-    .unwrap();
+    let stats =
+        run_lucxor_target_batch(&mut d.psms, |p| d.spectra.get(&p.scan), &target, &config())
+            .unwrap();
     assert_eq!(stats.label_swapped, PSMS, "{stats:?}");
     let correct = d
         .psms

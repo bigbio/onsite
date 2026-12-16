@@ -236,13 +236,9 @@ fn localize_checked(
     if n_combos > limit {
         return Err(Unscored::TooManyIsoforms);
     }
-    let backbone = PreparedBackbone::from_rule_with_label(
-        base,
-        rule,
-        config.add_decoys,
-        label_mass,
-    )
-    .map_err(|_| Unscored::Other)?;
+    let backbone =
+        PreparedBackbone::from_rule_with_label(base, rule, config.add_decoys, label_mass)
+            .map_err(|_| Unscored::Other)?;
     let accum = score_isomer_space(
         &backbone,
         &potential_sites,
