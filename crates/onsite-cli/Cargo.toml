@@ -20,6 +20,9 @@ clap.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
+csv.workspace = true
+flate2.workspace = true
+mzdata.workspace = true
 
 [dev-dependencies]
 arrow.workspace = true

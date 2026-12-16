@@ -12,3 +12,4 @@ pub mod psm;
 pub mod ptm;
 pub mod spectrum;
 pub mod stats;
+pub mod variant;
