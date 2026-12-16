@@ -15,7 +15,9 @@ use std::sync::OnceLock;
 
 use thiserror::Error;
 
-use crate::chemistry::{formula_mono_mass, ModDb, ModEntry, NeutralLoss, PROTON_MASS};
+use crate::chemistry::{
+    formula_mono_mass, ModDb, ModEntry, NeutralLoss, PeptideSequence, PROTON_MASS,
+};
 use crate::proforma::{numeric_mass_tolerance, CvNamespace, ModKind, Modification};
 
 /// The bundled PTM table (`data/ptms.tsv`), used when no `--ptm-table` is given.
@@ -424,6 +426,96 @@ fn parse_decoy(
         residues.push(decoy_res);
     }
     Ok(DecoyPolicy::Residues(residues))
+}
+
+/// Unimod accessions of the amine-reactive isobaric labels: TMTpro (2016), TMT6plex (737),
+/// iTRAQ4plex (214) and iTRAQ8plex (730). Every free lysine of labelled data carries one, so a
+/// label sits wherever a lysine-targeted modification does not (see [`label_swap`]).
+pub const LABEL_UNIMODS: [u32; 4] = [2016, 737, 214, 730];
+
+/// True when `m` is one of the labels of [`LABEL_UNIMODS`], by Unimod accession or name.
+pub fn is_label(m: &Modification) -> bool {
+    if m.is_info_only() {
+        return false;
+    }
+    m.moddb_lookup_key()
+        .and_then(|key| ModDb::global().lookup(key, None))
+        .and_then(|entry| entry.unimod_num)
+        .is_some_and(|num| LABEL_UNIMODS.contains(&num))
+}
+
+/// A PSM scored in label-swap mode for one rule.
+///
+/// In labelled data the target modification does not add to a free residue: it takes the place
+/// of the label, so an isoform with the target on a different lysine has the label on the first
+/// one. `base` is the peptide with the target removed and the label on every candidate residue;
+/// placing the target on a candidate adds `target mass - label_mass` to the fragments that
+/// contain it. `sites` are the 0-based target residues that carry the target or the label, in
+/// ascending order. A target residue with neither (an under-labelled bare lysine) is not a
+/// candidate: moving the target there would relocate a label rather than swap it.
+#[derive(Debug, Clone)]
+pub struct LabelSwap {
+    pub base: PeptideSequence,
+    pub sites: Vec<usize>,
+    pub label_mass: f64,
+}
+
+/// The label-swap view of `seq` for a rule whose target residues are those of
+/// `is_target_residue`, where `base` is `seq` without the rule's modification. `None` unless a
+/// target residue that no other modification occupies carries a label (the PSM is then scored
+/// as an unlabelled one) or the label mass is unknown.
+pub fn label_swap(
+    seq: &PeptideSequence,
+    base: &PeptideSequence,
+    is_target_residue: impl Fn(u8) -> bool,
+) -> Option<LabelSwap> {
+    let non_info = |s: &PeptideSequence, i: usize| {
+        s.residue_mods[i]
+            .iter()
+            .filter(|m| !m.is_info_only())
+            .count()
+    };
+    let mut sites: Vec<usize> = Vec::new();
+    let mut label: Option<(Modification, f64)> = None;
+    for (i, &aa) in base.residues.iter().enumerate() {
+        if !is_target_residue(aa) {
+            continue;
+        }
+        let carried = base.residue_mods[i].iter().find(|m| is_label(m));
+        let moved = non_info(seq, i) > non_info(base, i);
+        if carried.is_none() && !moved {
+            continue;
+        }
+        let others = base.residue_mods[i]
+            .iter()
+            .filter(|m| !m.is_info_only() && !is_label(m))
+            .count()
+            + base
+                .global_mods_for_residue(aa)
+                .filter(|m| !m.is_info_only())
+                .count();
+        if others > 0 {
+            continue;
+        }
+        if label.is_none() {
+            if let Some(m) = carried {
+                label = Some((m.clone(), m.mono_mass_for(Some(aa as char))?));
+            }
+        }
+        sites.push(i);
+    }
+    let (label_mod, label_mass) = label?;
+    let mut swapped = base.clone();
+    for &i in &sites {
+        if !swapped.residue_mods[i].iter().any(is_label) {
+            swapped.add_residue_mod(i, label_mod.clone());
+        }
+    }
+    Some(LabelSwap {
+        base: swapped,
+        sites,
+        label_mass,
+    })
 }
 
 #[cfg(test)]

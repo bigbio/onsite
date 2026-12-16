@@ -414,6 +414,19 @@ impl PreparedBackbone {
         rule: &'static PtmRule,
         add_decoys: bool,
     ) -> Result<Self, ChemistryError> {
+        Self::from_rule_with_label(base, rule, add_decoys, 0.0)
+    }
+
+    /// [`Self::from_rule`] for a label-swap PSM ([`crate::ptm::label_swap`]): `base` carries the
+    /// label on every candidate residue, so placing the modification adds its mass minus
+    /// `label_mass`, on target and decoy residues alike. The neutral losses of the modification
+    /// are unchanged.
+    pub fn from_rule_with_label(
+        base: &PeptideSequence,
+        rule: &'static PtmRule,
+        add_decoys: bool,
+        label_mass: f64,
+    ) -> Result<Self, ChemistryError> {
         let (base_res_masses, flat_losses, loss_ends) =
             collect_residue_masses_and_losses(base, true)?;
         let len = base.len();
@@ -430,7 +443,7 @@ impl PreparedBackbone {
             };
             match site {
                 Some(chem) => {
-                    site_masses.push(chem.mass);
+                    site_masses.push(chem.mass - label_mass);
                     site_losses.push(chem.losses.as_slice());
                 }
                 None => {

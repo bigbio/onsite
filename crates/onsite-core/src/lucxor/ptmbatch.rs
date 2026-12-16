@@ -270,6 +270,7 @@ fn add_class_stats(total: &mut LucXorRunStats, class: &LucXorRunStats) {
     total.flr_real_count += class.flr_real_count;
     total.flr_decoy_count += class.flr_decoy_count;
     total.decoy_permutations += class.decoy_permutations;
+    total.label_swapped += class.label_swapped;
 }
 
 /// The LucXor result of member `k`: `None` when the PSM has a single candidate placement or

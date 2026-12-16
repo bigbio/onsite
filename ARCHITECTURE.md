@@ -51,6 +51,15 @@ the Python reference package.
   the class over all the runs.
   Rule targets carry no neutral losses in `localize`, which refuses classes labile under the
   activation (and ETD/EThcD, since only b/y ions are scored).
+- **Label swap:** in isobaric-labelled data (TMTpro, TMT6plex, iTRAQ4plex, iTRAQ8plex;
+  `ptm::LABEL_UNIMODS`) the label sits on every free lysine, so a lysine-targeted modification
+  replaces the label of its residue. When a target residue of a rule carries a label, `localize`
+  and the LucXor rule targets score the PSM in label-swap mode (`ptm::label_swap`): the
+  candidates are the target residues that carry the modification or the label, the base peptide
+  has the label on each of them, and placing the modification adds its mass minus the label mass.
+  The localized peptidoform puts the label on every candidate that does not carry the
+  modification. A bare target residue is not a candidate. PSMs without a label on a target
+  residue, and the phospho target, are scored as before.
 - **QPX runs:** `localize` localizes only the QPX rows whose `run_file_name` is the run of the
   mzML (`qpx::run_stem`: last path component, spectrum-file extension removed, lower case) and
   writes every other row back unchanged; a null `posterior_error_probability` gives a NaN PSM
