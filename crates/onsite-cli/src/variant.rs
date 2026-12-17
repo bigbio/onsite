@@ -187,9 +187,9 @@ pub(crate) fn run_variant(args: VariantArgs) -> Result<(), Box<dyn std::error::E
     let peptidoform_col = column(&table.header, "peptidoform")
         .map_err(|e| format!("{e} (variant requires the spectrumAI 'peptidoform' column)"))?;
 
-    // The legacy spectrumAI table can mix runs. One mzML lookup by scan number
-    // cannot disambiguate two runs that share a scan, so require one source per
-    // invocation and let callers split by reference_file_name.
+    /* The legacy spectrumAI table can mix runs. One mzML lookup by scan number */
+    /* cannot disambiguate two runs that share a scan, so require one source per */
+    /* invocation and let callers split by reference_file_name. */
     if let Some(ref_col) = table.header.iter().position(|h| h == "reference_file_name") {
         let sources: std::collections::BTreeSet<&str> = table
             .rows
