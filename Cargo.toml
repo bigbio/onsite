@@ -37,3 +37,5 @@ flate2 = "1.1"
 arrow = { version = "60.2", default-features = false }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap", "zstd", "flate2-zlib-rs", "lz4"] }
 regex = "1"
+csv = "1"
+mzdata = { version = "0.70", default-features = false, features = ["mzml", "miniz_oxide", "numpress"] }

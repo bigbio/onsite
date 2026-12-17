@@ -22,6 +22,7 @@
 - **Pure-Rust Multi-Format I/O:** Streaming parallel `mzML` decoding plus native read/write support for `idParquet`, OpenMS `idXML` 1.5, and PSI `mzIdentML` 1.1/1.2.
 - **PSI ProForma 2.0-Native IR:** Direct parsing and formatting of ProForma 2.0 peptidoforms (`[cite:leduc2022_proforma]`), UniMod/PSI-MOD ontologies, mass deltas, formulas, and OpenMS notation.
 - **Fast & Low Memory:** **14×–39× faster** single-threaded (up to **~50×** at 4 threads) and **9.6×–21.1× lower peak memory** than legacy Python/PyOpenMS `v0.0.6`, with deterministic multi-threaded execution via Rayon.
+- **spectrumAI Variant Validation:** `onsite variant` validates a fixed single-amino-acid variant position from b/y support and flanking-ion evidence, using spectrumAI-compatible PSM tables and output columns.
 - **Optional Python Bindings:** Zero-dependency PyO3 extension (`abi3-py39`) in [`crates/onsite-py`](crates/onsite-py) with GIL-released batch and single-PSM scoring.
 
 ## Benchmarks & Statistics
@@ -138,6 +139,11 @@ onsite decoy-flr \
 onsite localize -in spectra.mzML -id entry.psm.parquet -out localized.psm.parquet \
     --ptm UNIMOD:1 --ptm UNIMOD:121 --activation HCD --threads 4
 
+# spectrumAI-style validation of a fixed SAAV position:
+# PSM table columns: sequence, reference_file_name, scan_number, peptidoform, position
+onsite variant -in run.mzML -id psms.csv -out variant.tsv \
+    --fragment-mass-tolerance 0.02 --fragment-mass-unit Da
+
 # Same, plus LucXor delta score, local and global FLR per PTM-table class
 onsite localize -in spectra.mzML -id entry.psm.parquet -out localized.psm.parquet \
     --ptm UNIMOD:1 --activation HCD --score lucxor
@@ -211,6 +217,29 @@ With a QPX PSM table, only the rows whose `run_file_name` is the run of the mzML
 With several `mzML` files, every run is localized with its own spectra and (with `--score lucxor`) its own LucXor model, and the table is written once. The FLR of a class is fitted on the PSMs of the run itself; a run whose class has fewer than 2 real or 2 decoy PSMs above the minimum delta score for that takes the FLR fitted on the PSMs of the class over all the runs given (the log says how many runs and PSMs). Give the runs of one class and one kind of data together (for example the fractions of one experiment); the pooled fit assumes the delta scores of the runs are comparable. A single file behaves as before.
 
 `--add-decoys` adds the decoy residues of each class (the `decoy` column) as candidate sites of the PhosphoRS-style scoring. Their candidates are written with the name `<Name>Decoy` (for example `AcetylDecoy`) and no accession, in the same `alternative_group` as the target sites, so the target probabilities of a PSM then sum to less than 1. It has no effect on the LucXor scores: LucXor always scores the decoy placements of the class's decoy residues.
+
+#### `onsite variant`
+
+| Option | Default | Description |
+|---|---|---|
+| `-i`, `--in-file` (`-in`) | required | Input `mzML` spectrum file |
+| `-d`, `--id-file` (`-id`) | required | spectrumAI PSM table (`CSV`/`TSV`, optionally `.gz`) |
+| `-o`, `--out-file` (`-out`) | required | Output table (`CSV`/`TSV` by extension) |
+| `--fragment-mass-tolerance` | `0.02` | Fragment-ion tolerance |
+| `--fragment-mass-unit` | `Da` | Tolerance unit (`Da` or `ppm`) |
+
+The input table must have `sequence`, `scan_number`, `peptidoform` and
+`position` columns. It must contain rows from **one source only**:
+`reference_file_name` is optional for a single mzML, and a table with more than
+one distinct value is refused with a clear error. Split a multi-run table by
+`reference_file_name` and run the command once per mzML, so two runs sharing a
+scan number cannot silently cross-reference each other.
+`position` is a 1-based residue position, or `canonical` / `non-canonical` to
+compute match statistics without a variant-status call. The output keeps the
+input columns and appends the spectrumAI evidence columns (`status`,
+`ions_support`, `support_ions`, `sum.supportions.intensity`,
+`flanking_ions_support`, `flanking_ions`, `sum.flanking.ions.intensity`,
+`matched_ions` and the fragment-intensity summaries).
 
 #### `onsite decoy-flr`
 

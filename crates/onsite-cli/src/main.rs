@@ -3,12 +3,14 @@
 mod commands;
 mod localize;
 mod logging;
+mod variant;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
 use commands::{AllArgs, CommonArgs, DecoyFlrArgs, LucxorArgs};
+use variant::VariantArgs;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -61,6 +63,8 @@ enum Commands {
     DecoyFlr(DecoyFlrArgs),
     /// Site localization of any PTM-table modification (PhosphoRS isoform model [cite:taus2011_phosphors]), written as QPX modification candidates.
     Localize(localize::LocalizeArgs),
+    /// spectrumAI-style validation of a fixed single-amino-acid variant position.
+    Variant(VariantArgs),
 }
 
 fn normalize_legacy_args() -> Vec<String> {
@@ -100,6 +104,7 @@ fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::All(args) => commands::run_all(args),
         Commands::DecoyFlr(args) => commands::run_decoy_flr(args),
         Commands::Localize(args) => localize::run_localize(args),
+        Commands::Variant(args) => variant::run_variant(args),
     }
 }
 
