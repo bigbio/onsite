@@ -229,7 +229,11 @@ With several `mzML` files, every run is localized with its own spectra and (with
 | `--fragment-mass-unit` | `Da` | Tolerance unit (`Da` or `ppm`) |
 
 The input table must have `sequence`, `scan_number`, `peptidoform` and
-`position` columns (`reference_file_name` is optional for a single mzML).
+`position` columns. It must contain rows from **one source only**:
+`reference_file_name` is optional for a single mzML, and a table with more than
+one distinct value is refused with a clear error. Split a multi-run table by
+`reference_file_name` and run the command once per mzML, so two runs sharing a
+scan number cannot silently cross-reference each other.
 `position` is a 1-based residue position, or `canonical` / `non-canonical` to
 compute match statistics without a variant-status call. The output keeps the
 input columns and appends the spectrumAI evidence columns (`status`,

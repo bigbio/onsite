@@ -46,6 +46,35 @@ fn run_variant(mzml: &str, expected: &str) {
 }
 
 #[test]
+fn variant_rejects_a_table_with_more_than_one_source() {
+    let output = Command::new(env!("CARGO_BIN_EXE_onsite"))
+        .args([
+            "variant",
+            "-i",
+            fixture("mini.mzML").to_str().unwrap(),
+            "-d",
+            fixture("mixed_sources.csv").to_str().unwrap(),
+            "-o",
+            std::env::temp_dir()
+                .join("onsite-variant-mixed.tsv")
+                .to_str()
+                .unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("multiple reference_file_name values"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("split the table by source"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn variant_matches_spectrumai_on_zlib_mzml() {
     run_variant("mini.mzML", "expected.tsv");
 }

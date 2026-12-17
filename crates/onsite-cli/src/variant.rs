@@ -43,7 +43,7 @@ pub(crate) struct VariantArgs {
     /// Input mzML spectrum file.
     #[arg(short = 'i', long = "in-file", alias = "in")]
     pub in_file: PathBuf,
-    /// spectrumAI PSM table (CSV/TSV, optionally .gz).
+    /// spectrumAI PSM table for one source (CSV/TSV, optionally .gz).
     #[arg(short = 'd', long = "id-file", alias = "id")]
     pub id_file: PathBuf,
     /// Output table (CSV or TSV by extension).
@@ -186,6 +186,34 @@ pub(crate) fn run_variant(args: VariantArgs) -> Result<(), Box<dyn std::error::E
     let position_col = column(&table.header, "position")?;
     let peptidoform_col = column(&table.header, "peptidoform")
         .map_err(|e| format!("{e} (variant requires the spectrumAI 'peptidoform' column)"))?;
+
+    // The legacy spectrumAI table can mix runs. One mzML lookup by scan number
+    // cannot disambiguate two runs that share a scan, so require one source per
+    // invocation and let callers split by reference_file_name.
+    if let Some(ref_col) = table.header.iter().position(|h| h == "reference_file_name") {
+        let sources: std::collections::BTreeSet<&str> = table
+            .rows
+            .iter()
+            .filter_map(|row| row.get(ref_col))
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if sources.len() > 1 {
+            let shown: Vec<&str> = sources.iter().copied().take(5).collect();
+            let more = if sources.len() > shown.len() {
+                format!(" (+{} more)", sources.len() - shown.len())
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "input PSM table contains multiple reference_file_name values: {}{}; \
+                 split the table by source and run `onsite variant` once per mzML",
+                shown.join(", "),
+                more
+            )
+            .into());
+        }
+    }
 
     let mut required = HashSet::new();
     for row in &table.rows {
