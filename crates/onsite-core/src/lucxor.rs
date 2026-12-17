@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::chemistry::{residue_internal_mass, PeptideSequence, PROTON_MASS, WATER_MASS};
-use crate::lucxor::config::{LucXorConfig, OXIDATION_MASS};
+use crate::lucxor::config::LucXorConfig;
 use crate::lucxor::flr::FlrCalculator;
 use crate::lucxor::models::{ChargeModel, LucXorModel, TrainingSample};
 use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
@@ -303,7 +303,7 @@ fn unresolved_mod_names(target: &LucXorTarget, seq: &PeptideSequence) -> Vec<Str
 /// Candidate target sites and decoy sites of `seq` (0-based residue indices).
 fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>, Vec<usize>) {
     let base = target
-        .uses_exact_other_mods()
+        .excludes_modified_sites()
         .then(|| target.without_target(seq));
     let mut real = Vec::new();
     let mut decoy = Vec::new();
@@ -321,13 +321,13 @@ fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>,
 }
 
 /// PSM preparation result: the outcome, its spectrum when it carries the target, and the
-/// unknown modification names that kept a PTM-table target PSM from being localized.
+/// unknown modification names that kept the PSM from being localized.
 type Prepared<'a> = (PrepareOutcome, Option<&'a Spectrum>, Vec<String>);
 
-/// For PTM-table targets, the unknown modification names of a PSM that carries the target and
-/// cannot be scored because of them; empty otherwise.
+/// The unknown modification names of a PSM that carries the target and cannot be scored
+/// because of them; empty otherwise.
 fn unresolved_for_target(target: &LucXorTarget, seq: &PeptideSequence, valid: bool) -> Vec<String> {
-    if !target.uses_exact_other_mods() || target.count_events(seq) == 0 {
+    if target.count_events(seq) == 0 {
         return Vec::new();
     }
     if valid && other_mod_masses(target, seq).is_some() {
@@ -627,7 +627,7 @@ where
                 sequence: &p.seq,
                 charge: p.charge,
                 spectrum: &lucxor_specs[sidx],
-                terminal_mods: target.uses_exact_other_mods(),
+                terminal_mods: true,
             }),
             PrepareOutcome::Error => None,
         })
@@ -750,27 +750,10 @@ fn mods_mass<'m>(
     Some(total)
 }
 
-/// For the phospho target every residue with another modification adds one oxidation; for
-/// PTM-table targets the exact masses of the other residue and terminal modifications are used.
+/// Cumulative b/y masses of the other residue and terminal modifications of `seq`.
 /// `None` when a modification mass is unknown.
 fn other_mod_masses(target: &LucXorTarget, seq: &PeptideSequence) -> Option<OtherModMasses> {
     let n = seq.len();
-    if !target.uses_exact_other_mods() {
-        let mut ox_prefix = vec![0usize; n + 1];
-        for i in 0..n {
-            let is_non_target = seq.residue_mods[i]
-                .iter()
-                .any(|m| !m.is_info_only() && !target.matches(m));
-            ox_prefix[i + 1] = ox_prefix[i] + usize::from(is_non_target);
-        }
-        let b = (0..=n)
-            .map(|i| ox_prefix[i] as f64 * OXIDATION_MASS)
-            .collect();
-        let y = (0..=n)
-            .map(|i| (ox_prefix[n] - ox_prefix[i]) as f64 * OXIDATION_MASS)
-            .collect();
-        return Some(OtherModMasses { b, y });
-    }
     let base = target.without_target(seq);
     let mut residue = Vec::with_capacity(n);
     for (i, &aa) in base.residues.iter().enumerate() {

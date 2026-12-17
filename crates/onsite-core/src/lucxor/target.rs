@@ -140,10 +140,8 @@ impl LucXorTarget {
     }
 
     /// True for PTM-table targets: candidate sites exclude residues that carry another
-    /// modification, and the b/y masses use the exact masses of the other modifications,
-    /// terminal ones included. The phospho target places sites on every target residue and
-    /// counts each other residue modification as one oxidation.
-    pub(crate) fn uses_exact_other_mods(&self) -> bool {
+    /// modification. The phospho target places sites on every target residue.
+    pub(crate) fn excludes_modified_sites(&self) -> bool {
         matches!(self.kind, TargetKind::Rule(_))
     }
 

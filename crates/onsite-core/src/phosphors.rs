@@ -682,9 +682,7 @@ fn compute_phosphors_inner(
         return None;
     }
 
-    let base_no_phospho = seq
-        .without_terminal_mods()
-        .without_target_phospho(config.add_decoys);
+    let base_no_phospho = seq.without_target_phospho(config.add_decoys);
 
     let potential_sites: Vec<usize> = seq
         .residues
