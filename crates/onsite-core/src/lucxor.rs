@@ -1148,3 +1148,39 @@ fn build_localized_sequence(
 fn round_6(v: f64) -> f64 {
     (v * 1_000_000.0).round() / 1_000_000.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{other_mod_masses, LucXorConfig, LucXorTarget, PeptideSequence};
+
+    #[test]
+    fn phospho_fragments_carry_the_exact_masses_of_terminal_and_other_mods() {
+        // TMTpro on the N terminus and on K, Carbamidomethyl on C and an amidated C terminus;
+        // the phospho is the target, so it adds nothing.
+        const TMTPRO: f64 = 304.207146;
+        const CAM: f64 = 57.021464;
+        const AMIDATED: f64 = -0.984016;
+        let seq = PeptideSequence::parse(
+            "[UNIMOD:2016]-TGIHS[UNIMOD:21]SQC[UNIMOD:4]K[UNIMOD:2016]R-[UNIMOD:2]",
+        )
+        .unwrap();
+        let masses =
+            other_mod_masses(&LucXorTarget::phospho(&LucXorConfig::default()), &seq).unwrap();
+
+        // b[i] and y[i] hold the modifications before and from residue i: C is residue 7, K 8.
+        let mut b = vec![TMTPRO; 11];
+        b[8] += CAM;
+        b[9] += CAM + TMTPRO;
+        b[10] += CAM + TMTPRO;
+        let mut y = vec![AMIDATED + CAM + TMTPRO; 11];
+        y[8] = AMIDATED + TMTPRO;
+        y[9] = AMIDATED;
+        y[10] = AMIDATED;
+        for (got, want) in [(&masses.b, &b), (&masses.y, &y)] {
+            assert_eq!(got.len(), want.len());
+            for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() < 1e-5, "{i}: {g} != {w}; got {got:?}");
+            }
+        }
+    }
+}
