@@ -275,6 +275,22 @@ fn test_phosphors_uses_the_nterm_modification_mass() {
 }
 
 #[test]
+fn test_phosphors_keeps_the_terminal_modifications_it_scores_with() {
+    // A terminal Phospho is no candidate site: it is scored as a terminal modification and stays
+    // on the reported sequence, whose mass is that of the input.
+    let input = "[UNIMOD:21]-TGIHSS[UNIMOD:21]QCKR";
+    let spec = b_ion_spectrum(input, 2);
+    let seq = PeptideSequence::parse(input).unwrap();
+    let res = compute_phosphors(&seq, &spec, &PhosphoRSConfig::default()).unwrap();
+    let mz = |s: &PeptideSequence| s.precursor_mz(2).unwrap();
+    assert!(
+        (mz(&res.best_sequence) - mz(&seq)).abs() < 1e-6,
+        "{}",
+        res.best_sequence.to_proforma_unimod()
+    );
+}
+
+#[test]
 fn test_ascore_uses_the_nterm_modification_mass() {
     let spec = b_ion_spectrum(LABELLED_TRUE, 2);
     let wrong_seq = PeptideSequence::parse(LABELLED_WRONG).unwrap();

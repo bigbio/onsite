@@ -606,7 +606,6 @@ impl StreamingScoreAccum {
 
     fn finalize(
         self,
-        orig: &PeptideSequence,
         base_no_phospho: &PeptideSequence,
         add_decoys: bool,
     ) -> Option<PhosphoRSResult> {
@@ -647,8 +646,7 @@ impl StreamingScoreAccum {
         } else {
             Vec::new()
         };
-        let mut best_seq = build_isomer_sequence(base_no_phospho, &self.best_sites, add_decoys);
-        restore_terminal_mods(orig, &mut best_seq);
+        let best_seq = build_isomer_sequence(base_no_phospho, &self.best_sites, add_decoys);
 
         Some(PhosphoRSResult {
             site_probs_0based: site_probs,
@@ -704,7 +702,6 @@ fn compute_phosphors_inner(
 
     if potential_sites.len() == num_mods {
         return Some(build_unambiguous_phosphors_result(
-            seq,
             base_no_phospho,
             potential_sites,
             config.add_decoys,
@@ -737,7 +734,7 @@ fn compute_phosphors_inner(
         config,
         collect_isomers,
     )?;
-    accum.finalize(seq, &base_no_phospho, config.add_decoys)
+    accum.finalize(&base_no_phospho, config.add_decoys)
 }
 
 /// Score every isoform placing `num_mods` modifications on `potential_sites` with the PhosphoRS
@@ -884,23 +881,7 @@ pub(crate) fn score_isomer_space(
     Some(accum)
 }
 
-fn restore_terminal_mods(orig: &PeptideSequence, target: &mut PeptideSequence) {
-    target.nterm_mods = orig
-        .nterm_mods
-        .iter()
-        .filter(|m| !m.is_target_phospho(true))
-        .cloned()
-        .collect();
-    target.cterm_mods = orig
-        .cterm_mods
-        .iter()
-        .filter(|m| !m.is_target_phospho(true))
-        .cloned()
-        .collect();
-}
-
 fn build_unambiguous_phosphors_result(
-    orig: &PeptideSequence,
     base_no_phospho: PeptideSequence,
     potential_sites: Vec<usize>,
     add_decoys: bool,
@@ -916,13 +897,11 @@ fn build_unambiguous_phosphors_result(
         probability: 1.0,
     }];
     let deltas = site_deltas_from_isomers(&isomers);
-    let mut best_seq = iso;
-    restore_terminal_mods(orig, &mut best_seq);
     PhosphoRSResult {
         site_probs_0based: probs,
         site_deltas_1based: deltas,
         isomers,
-        best_sequence: best_seq,
+        best_sequence: iso,
         best_big_p: 0.0,
     }
 }
