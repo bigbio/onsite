@@ -237,3 +237,64 @@ fn test_merge_and_decoy_flr_end_to_end() {
     let (tot_a, tgt_a, dec_a) = sites_at_flr(&flr[&LocalizationTool::Ascore].curve, 0.05);
     assert_eq!((tot_a, tgt_a, dec_a), (2, 2, 0));
 }
+
+/// Singly charged b ions of `seq_str` only, plus background noise.
+fn b_ion_spectrum(seq_str: &str, charge: i32) -> Spectrum {
+    let seq = PeptideSequence::parse(seq_str).unwrap();
+    let ions = generate_theoretical_spectrum(
+        &seq,
+        &TheoSpecConfig {
+            add_b_ions: true,
+            add_y_ions: false,
+            add_first_prefix_ion: true,
+            add_losses: false,
+            min_charge: 1,
+            max_charge: 1,
+        },
+    )
+    .unwrap();
+    let mut spec = make_synthetic_spectrum(seq_str, charge);
+    spec.peaks.retain(|p| p.intensity < 1_000.0);
+    spec.peaks.extend(ions.into_iter().map(|ion| Peak {
+        mz: ion.mz,
+        intensity: 10_000.0,
+    }));
+    spec.peaks.sort_by(|a, b| a.mz.partial_cmp(&b.mz).unwrap());
+    spec
+}
+
+const LABELLED_TRUE: &str = "[UNIMOD:2016]-TGIHSS[UNIMOD:21]QC[UNIMOD:4]K[UNIMOD:2016]R";
+const LABELLED_WRONG: &str = "[UNIMOD:2016]-TGIHS[UNIMOD:21]SQC[UNIMOD:4]K[UNIMOD:2016]R";
+
+#[test]
+fn test_phosphors_uses_the_nterm_modification_mass() {
+    let spec = b_ion_spectrum(LABELLED_TRUE, 2);
+    let wrong_seq = PeptideSequence::parse(LABELLED_WRONG).unwrap();
+    let res = compute_phosphors(&wrong_seq, &spec, &PhosphoRSConfig::default()).unwrap();
+    assert_eq!(res.best_sequence.to_proforma_unimod(), LABELLED_TRUE);
+}
+
+#[test]
+fn test_phosphors_keeps_the_terminal_modifications_it_scores_with() {
+    // A terminal Phospho is no candidate site: it is scored as a terminal modification and stays
+    // on the reported sequence, whose mass is that of the input.
+    let input = "[UNIMOD:21]-TGIHSS[UNIMOD:21]QCKR";
+    let spec = b_ion_spectrum(input, 2);
+    let seq = PeptideSequence::parse(input).unwrap();
+    let res = compute_phosphors(&seq, &spec, &PhosphoRSConfig::default()).unwrap();
+    let mz = |s: &PeptideSequence| s.precursor_mz(2).unwrap();
+    assert!(
+        (mz(&res.best_sequence) - mz(&seq)).abs() < 1e-6,
+        "{}",
+        res.best_sequence.to_proforma_unimod()
+    );
+}
+
+#[test]
+fn test_ascore_uses_the_nterm_modification_mass() {
+    let spec = b_ion_spectrum(LABELLED_TRUE, 2);
+    let wrong_seq = PeptideSequence::parse(LABELLED_WRONG).unwrap();
+    let res = AScore::new(AScoreConfig::default()).compute(&wrong_seq, &spec);
+    assert!(res.scored, "{res:?}");
+    assert_eq!(res.localized_sequence.to_proforma_unimod(), LABELLED_TRUE);
+}

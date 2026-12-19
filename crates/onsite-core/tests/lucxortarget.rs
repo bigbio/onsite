@@ -7,6 +7,7 @@ use onsite_core::localize::count_target_events;
 use onsite_core::lucxor::config::LucXorConfig;
 use onsite_core::lucxor::run_lucxor_target_batch;
 use onsite_core::lucxor::target::{DecoyPolicy, LucXorTarget};
+use onsite_core::proforma::Modification;
 use onsite_core::psm::{MetaValue, PsmRecord};
 use onsite_core::ptm::{PtmRule, PtmTable};
 use onsite_core::spectrum::{Peak, Spectrum};
@@ -316,4 +317,60 @@ fn only_the_class_under_test_moves() {
         assert_eq!(p.peptidoform, "AKPEK[UNIMOD:1]TIDEK[UNIMOD:121]GR");
         assert!(p.score > 0.0, "{p:?}");
     }
+}
+
+#[test]
+fn phospho_scoring_uses_the_masses_of_terminal_and_other_mods() {
+    // TMTpro on the N terminus and on K, Carbamidomethyl on C; the phospho is reported on the
+    // wrong serine and the spectrum supports S5.
+    let mass = |tag: &str, aa: char| {
+        Modification::from_tag(tag, Some(aa))
+            .unwrap()
+            .mono_mass_for(Some(aa))
+            .unwrap()
+    };
+    let tmtpro = mass("UNIMOD:2016", 'K');
+    let residues = b"TGIHSSQCKR";
+    let mut truth = vec![0.0; residues.len()];
+    truth[0] = tmtpro;
+    truth[5] = PHOSPHO_MASS;
+    truth[7] = mass("UNIMOD:4", 'C');
+    truth[8] = tmtpro;
+    let mut spectra = HashMap::new();
+    let mut psms = Vec::new();
+    for scan in 1..=3 {
+        spectra.insert(scan, synthetic_spectrum(residues, &truth, scan));
+        psms.push(psm(
+            scan,
+            "[UNIMOD:2016]-TGIHS[UNIMOD:21]SQC[UNIMOD:4]K[UNIMOD:2016]R",
+        ));
+    }
+    let config = small_config();
+    let target = LucXorTarget::phospho(&config);
+    let stats =
+        run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &target, &config).unwrap();
+    assert_eq!(stats.relocated, 3, "{stats:?}");
+    for p in &psms {
+        assert!(p.peptidoform.contains("HSS[UNIMOD:21]QC"), "{p:?}");
+    }
+}
+
+#[test]
+fn training_failure_names_the_unknown_modifications() {
+    // Of two PSMs one carries a modification of unknown mass, which leaves too few to train on.
+    let residues = b"TGIHSSQCKR";
+    let mut truth = vec![0.0; residues.len()];
+    truth[5] = PHOSPHO_MASS;
+    let mut spectra = HashMap::new();
+    let mut psms = Vec::new();
+    for scan in 1..=2 {
+        spectra.insert(scan, synthetic_spectrum(residues, &truth, scan));
+        psms.push(psm(scan, "TGIHS[UNIMOD:21]SQCKR"));
+    }
+    psms[1].peptidoform = "TGIHS[UNIMOD:21]SQC[Foobar]KR".to_string();
+    let config = small_config();
+    let target = LucXorTarget::phospho(&config);
+    let err =
+        run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &target, &config).unwrap_err();
+    assert!(err.contains("Foobar"), "{err}");
 }

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::chemistry::{residue_internal_mass, PeptideSequence, PROTON_MASS, WATER_MASS};
-use crate::lucxor::config::{LucXorConfig, OXIDATION_MASS};
+use crate::lucxor::config::LucXorConfig;
 use crate::lucxor::flr::FlrCalculator;
 use crate::lucxor::models::{ChargeModel, LucXorModel, TrainingSample};
 use crate::lucxor::spectrum::{LucXorSpectrum, MatchScratch};
@@ -42,8 +42,8 @@ pub struct LucXorRunStats {
     pub errors: usize,
     /// Decoy permutations scored.
     pub decoy_permutations: usize,
-    /// PTM-table targets: PSMs that carry the target and another modification of unknown mass;
-    /// they are not localized.
+    /// PSMs that carry the target and another modification of unknown mass; they are not
+    /// localized.
     pub unresolved_mods: usize,
     /// The distinct unknown modification names behind `unresolved_mods`, sorted; each is logged
     /// once per run.
@@ -303,7 +303,7 @@ fn unresolved_mod_names(target: &LucXorTarget, seq: &PeptideSequence) -> Vec<Str
 /// Candidate target sites and decoy sites of `seq` (0-based residue indices).
 fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>, Vec<usize>) {
     let base = target
-        .uses_exact_other_mods()
+        .excludes_modified_sites()
         .then(|| target.without_target(seq));
     let mut real = Vec::new();
     let mut decoy = Vec::new();
@@ -321,13 +321,13 @@ fn candidate_sites(target: &LucXorTarget, seq: &PeptideSequence) -> (Vec<usize>,
 }
 
 /// PSM preparation result: the outcome, its spectrum when it carries the target, and the
-/// unknown modification names that kept a PTM-table target PSM from being localized.
+/// unknown modification names that kept the PSM from being localized.
 type Prepared<'a> = (PrepareOutcome, Option<&'a Spectrum>, Vec<String>);
 
-/// For PTM-table targets, the unknown modification names of a PSM that carries the target and
-/// cannot be scored because of them; empty otherwise.
+/// The unknown modification names of a PSM that carries the target and cannot be scored
+/// because of them; empty otherwise.
 fn unresolved_for_target(target: &LucXorTarget, seq: &PeptideSequence, valid: bool) -> Vec<String> {
-    if !target.uses_exact_other_mods() || target.count_events(seq) == 0 {
+    if target.count_events(seq) == 0 {
         return Vec::new();
     }
     if valid && other_mod_masses(target, seq).is_some() {
@@ -438,6 +438,19 @@ fn unresolved_counts<'n>(
         *by_name.entry(name.clone()).or_default() += 1;
     }
     by_name
+}
+
+/// `msg` of a model training failure, naming the unknown modifications of the PSMs left out
+/// for them, which can be the reason it failed.
+fn with_unresolved_note(msg: String, unresolved_mods: usize, unresolved: &[Vec<String>]) -> String {
+    if unresolved_mods == 0 {
+        return msg;
+    }
+    let names: Vec<String> = unresolved_counts(unresolved.iter()).into_keys().collect();
+    format!(
+        "{msg}; {unresolved_mods} PSM(s) were left out for a modification of unknown mass ({})",
+        names.join(", ")
+    )
 }
 
 /// Logs each unknown modification name once with the number of PSMs it kept from being
@@ -627,13 +640,15 @@ where
                 sequence: &p.seq,
                 charge: p.charge,
                 spectrum: &lucxor_specs[sidx],
-                terminal_mods: target.uses_exact_other_mods(),
+                terminal_mods: true,
             }),
             PrepareOutcome::Error => None,
         })
         .collect();
 
-    let model = LucXorModel::build(&training_samples, config).map_err(BatchError::Model)?;
+    let model = LucXorModel::build(&training_samples, config).map_err(|msg| {
+        BatchError::Model(with_unresolved_note(msg, unresolved_mods, &unresolved))
+    })?;
     let training_psms = training_samples.len();
     drop(training_samples);
 
@@ -750,27 +765,10 @@ fn mods_mass<'m>(
     Some(total)
 }
 
-/// For the phospho target every residue with another modification adds one oxidation; for
-/// PTM-table targets the exact masses of the other residue and terminal modifications are used.
+/// Cumulative b/y masses of the other residue and terminal modifications of `seq`.
 /// `None` when a modification mass is unknown.
 fn other_mod_masses(target: &LucXorTarget, seq: &PeptideSequence) -> Option<OtherModMasses> {
     let n = seq.len();
-    if !target.uses_exact_other_mods() {
-        let mut ox_prefix = vec![0usize; n + 1];
-        for i in 0..n {
-            let is_non_target = seq.residue_mods[i]
-                .iter()
-                .any(|m| !m.is_info_only() && !target.matches(m));
-            ox_prefix[i + 1] = ox_prefix[i] + usize::from(is_non_target);
-        }
-        let b = (0..=n)
-            .map(|i| ox_prefix[i] as f64 * OXIDATION_MASS)
-            .collect();
-        let y = (0..=n)
-            .map(|i| (ox_prefix[n] - ox_prefix[i]) as f64 * OXIDATION_MASS)
-            .collect();
-        return Some(OtherModMasses { b, y });
-    }
     let base = target.without_target(seq);
     let mut residue = Vec::with_capacity(n);
     for (i, &aa) in base.residues.iter().enumerate() {
@@ -1149,4 +1147,40 @@ fn build_localized_sequence(
 #[inline]
 fn round_6(v: f64) -> f64 {
     (v * 1_000_000.0).round() / 1_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{other_mod_masses, LucXorConfig, LucXorTarget, PeptideSequence};
+
+    #[test]
+    fn phospho_fragments_carry_the_exact_masses_of_terminal_and_other_mods() {
+        // TMTpro on the N terminus and on K, Carbamidomethyl on C and an amidated C terminus;
+        // the phospho is the target, so it adds nothing.
+        const TMTPRO: f64 = 304.207146;
+        const CAM: f64 = 57.021464;
+        const AMIDATED: f64 = -0.984016;
+        let seq = PeptideSequence::parse(
+            "[UNIMOD:2016]-TGIHS[UNIMOD:21]SQC[UNIMOD:4]K[UNIMOD:2016]R-[UNIMOD:2]",
+        )
+        .unwrap();
+        let masses =
+            other_mod_masses(&LucXorTarget::phospho(&LucXorConfig::default()), &seq).unwrap();
+
+        // b[i] and y[i] hold the modifications before and from residue i: C is residue 7, K 8.
+        let mut b = vec![TMTPRO; 11];
+        b[8] += CAM;
+        b[9] += CAM + TMTPRO;
+        b[10] += CAM + TMTPRO;
+        let mut y = vec![AMIDATED + CAM + TMTPRO; 11];
+        y[8] = AMIDATED + TMTPRO;
+        y[9] = AMIDATED;
+        y[10] = AMIDATED;
+        for (got, want) in [(&masses.b, &b), (&masses.y, &y)] {
+            assert_eq!(got.len(), want.len());
+            for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() < 1e-5, "{i}: {g} != {w}; got {got:?}");
+            }
+        }
+    }
 }
