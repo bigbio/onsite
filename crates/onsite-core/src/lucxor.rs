@@ -42,8 +42,8 @@ pub struct LucXorRunStats {
     pub errors: usize,
     /// Decoy permutations scored.
     pub decoy_permutations: usize,
-    /// PTM-table targets: PSMs that carry the target and another modification of unknown mass;
-    /// they are not localized.
+    /// PSMs that carry the target and another modification of unknown mass; they are not
+    /// localized.
     pub unresolved_mods: usize,
     /// The distinct unknown modification names behind `unresolved_mods`, sorted; each is logged
     /// once per run.
@@ -440,6 +440,19 @@ fn unresolved_counts<'n>(
     by_name
 }
 
+/// `msg` of a model training failure, naming the unknown modifications of the PSMs left out
+/// for them, which can be the reason it failed.
+fn with_unresolved_note(msg: String, unresolved_mods: usize, unresolved: &[Vec<String>]) -> String {
+    if unresolved_mods == 0 {
+        return msg;
+    }
+    let names: Vec<String> = unresolved_counts(unresolved.iter()).into_keys().collect();
+    format!(
+        "{msg}; {unresolved_mods} PSM(s) were left out for a modification of unknown mass ({})",
+        names.join(", ")
+    )
+}
+
 /// Logs each unknown modification name once with the number of PSMs it kept from being
 /// localized and records the names in `stats`.
 fn report_unresolved(stats: &mut LucXorRunStats, by_name: BTreeMap<String, usize>) {
@@ -633,7 +646,9 @@ where
         })
         .collect();
 
-    let model = LucXorModel::build(&training_samples, config).map_err(BatchError::Model)?;
+    let model = LucXorModel::build(&training_samples, config).map_err(|msg| {
+        BatchError::Model(with_unresolved_note(msg, unresolved_mods, &unresolved))
+    })?;
     let training_psms = training_samples.len();
     drop(training_samples);
 

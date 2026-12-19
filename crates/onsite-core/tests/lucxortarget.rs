@@ -354,3 +354,23 @@ fn phospho_scoring_uses_the_masses_of_terminal_and_other_mods() {
         assert!(p.peptidoform.contains("HSS[UNIMOD:21]QC"), "{p:?}");
     }
 }
+
+#[test]
+fn training_failure_names_the_unknown_modifications() {
+    // Of two PSMs one carries a modification of unknown mass, which leaves too few to train on.
+    let residues = b"TGIHSSQCKR";
+    let mut truth = vec![0.0; residues.len()];
+    truth[5] = PHOSPHO_MASS;
+    let mut spectra = HashMap::new();
+    let mut psms = Vec::new();
+    for scan in 1..=2 {
+        spectra.insert(scan, synthetic_spectrum(residues, &truth, scan));
+        psms.push(psm(scan, "TGIHS[UNIMOD:21]SQCKR"));
+    }
+    psms[1].peptidoform = "TGIHS[UNIMOD:21]SQC[Foobar]KR".to_string();
+    let config = small_config();
+    let target = LucXorTarget::phospho(&config);
+    let err =
+        run_lucxor_target_batch(&mut psms, |p| spectra.get(&p.scan), &target, &config).unwrap_err();
+    assert!(err.contains("Foobar"), "{err}");
+}
